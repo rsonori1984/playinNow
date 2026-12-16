@@ -20,12 +20,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QMessageBox,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from providers import LinuxProvider, Track, make_provider
+from album_lookup import AlbumLookup
+from providers import Track, display_name, make_provider, player_labels
 
 COVER = 168
 RADIUS = 22
@@ -60,15 +62,40 @@ def accent_from(pix: QPixmap) -> QColor:
     return c
 
 
+def idle_text(missing: str | None) -> tuple[str, str]:
+    """Título e subtítulo quando não há faixa (ou quando a fonte escolhida não está aberta)."""
+    if missing:
+        return "Fonte indisponível", f"{display_name(missing)} não está aberto. Escolha outra fonte no menu."
+    return "Nada tocando", "Toque algo no Spotify, YouTube, VLC…"
+
+
+def warn_source_unavailable(name: str) -> QMessageBox:
+    """Aviso não bloqueante: a leitura continua e volta sozinha quando o app abrir."""
+    box = QMessageBox(
+        QMessageBox.Warning,
+        "Fonte indisponível",
+        f"A última fonte de áudio usada ({display_name(name)}) não está disponível agora.\n\n"
+        "Abra o app e a leitura volta sozinha, ou escolha outra fonte de áudio.",
+        QMessageBox.Ok,
+    )
+    box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+    box.setAttribute(Qt.WA_DeleteOnClose)
+    box.show()
+    return box
+
+
 class Poller(QThread):
     changed = Signal(object)  # Track | None
     error = Signal(str)
     players_changed = Signal(object)
+    source_state = Signal(object, bool)  # (fonte escolhida | None, disponível?)
 
-    def __init__(self, selected_player: str | None = None) -> None:
+    def __init__(self, selected_player: str | None = None, album_lookup: bool = True) -> None:
         super().__init__()
         self._selection_lock = Lock()
         self._selected_player = selected_player
+        self._lookup = AlbumLookup() if album_lookup else None
+        self._last_source_state = None
 
     def select_player(self, player: str | None) -> None:
         with self._selection_lock:
@@ -83,16 +110,25 @@ class Poller(QThread):
         known_players: list[str] = []
         while not self.isInterruptionRequested():
             try:
-                if isinstance(provider, LinuxProvider):
-                    players = provider.list_players()
-                    if players != known_players:
-                        known_players = players
-                        self.players_changed.emit(players)
-                    with self._selection_lock:
-                        selected_player = self._selected_player
-                    self.changed.emit(provider.get(selected_player, players))
-                else:
-                    self.changed.emit(provider.get())
+                players = provider.list_players()
+                if players != known_players:
+                    known_players = players
+                    self.players_changed.emit(players)
+                with self._selection_lock:
+                    selected_player = self._selected_player
+                    available = True
+                    if selected_player:
+                        resolved = provider.resolve_player(selected_player, players)
+                        available = resolved is not None
+                        if resolved and resolved != selected_player:
+                            selected_player = self._selected_player = resolved
+                if (selected_player, available) != self._last_source_state:
+                    self._last_source_state = (selected_player, available)
+                    self.source_state.emit(selected_player, available)
+                track = provider.get(selected_player, players)
+                if self._lookup is not None:
+                    track = self._lookup.enrich(track)  # álbum, se o player não informa
+                self.changed.emit(track)
             except Exception as e:  # noqa: BLE001
                 self.error.emit(str(e))
             self.msleep(1000)
@@ -191,12 +227,24 @@ class MarqueeLabel(QLabel):
 
 
 class NowPlaying(QWidget):
-    def __init__(self, state=None, selected_player: str | None = None) -> None:
+    def __init__(
+        self,
+        state=None,
+        selected_player: str | None = None,
+        album_lookup: bool = True,
+        settings=None,
+        obs_url: str | None = None,
+    ) -> None:
         super().__init__()
         self.state = state  # server.State opcional (integração OBS)
+        self._settings = settings  # settings.Settings opcional (lembra a fonte)
+        self._obs_url = obs_url
         self._selected_player = selected_player
+        self._missing: str | None = None  # fonte escolhida que não está disponível
+        self._source_state_seen = False
+        self._notice = None
         self._players: list[str] = []
-        self.setWindowTitle("Now Playing")
+        self.setWindowTitle("Playin' Now ")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setMouseTracking(True)
@@ -223,15 +271,12 @@ class NowPlaying(QWidget):
         self.artist.setFont(QFont("Sans Serif", 13))
         self.album = QLabel("")
         self.album.setFont(QFont("Sans Serif", 10))
-        self.source = QLabel("")
-        self.source.setFont(QFont("Sans Serif", 9))
-        for w in (self.title, self.artist, self.album, self.source):
+        for w in (self.title, self.artist, self.album):
             w.setWordWrap(False)
             w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.title.setStyleSheet("color:white;")
         self.artist.setStyleSheet("color:rgba(255,255,255,0.85);")
         self.album.setStyleSheet("color:rgba(255,255,255,0.6);")
-        self.source.setStyleSheet("color:rgba(255,255,255,0.45);")
 
         self.bar = Progress()
         self.t_cur = QLabel("0:00")
@@ -250,7 +295,6 @@ class NowPlaying(QWidget):
         self.info_layout.addWidget(self.artist)
         self.info_layout.addWidget(self.album)
         self.info_layout.addStretch()
-        self.info_layout.addWidget(self.source)
         self.info_layout.addWidget(self.bar)
         self.info_layout.addLayout(times)
 
@@ -265,10 +309,11 @@ class NowPlaying(QWidget):
         self.ticker.timeout.connect(self._tick)
         self.ticker.start(250)
 
-        self.poller = Poller(selected_player)
+        self.poller = Poller(selected_player, album_lookup)
         self.poller.changed.connect(self.on_track)
         self.poller.error.connect(self.on_error)
         self.poller.players_changed.connect(self.on_players_changed)
+        self.poller.source_state.connect(self.on_source_state)
         self.poller.start()
 
     # ---- dados ----
@@ -279,6 +324,23 @@ class NowPlaying(QWidget):
     def on_players_changed(self, players: list[str]) -> None:
         self._players = players
 
+    def on_source_state(self, name: str | None, available: bool) -> None:
+        first = not self._source_state_seen
+        self._source_state_seen = True
+        self._missing = name if (name and not available) else None
+        if name and available:
+            self._selected_player = name  # id atual (a instância pode ter mudado)
+        if self._missing and first:  # aviso só na abertura; depois, apenas o texto na janela
+            self._notice = warn_source_unavailable(self._missing)
+        if self._track is None:
+            self._show_idle()
+
+    def _show_idle(self) -> None:
+        title, subtitle = idle_text(self._missing)
+        self.title.setText(title)
+        self.artist.setText(subtitle)
+        self.album.setText("")
+
     def on_track(self, t: Track | None) -> None:
         prev = self._track
         self._track = t
@@ -286,10 +348,7 @@ class NowPlaying(QWidget):
             self.state.update(t)
         self._fetched_at = time.monotonic()
         if t is None:
-            self.title.setText("Nada tocando")
-            self.artist.setText("Toque algo no Spotify, YouTube, VLC…")
-            self.album.setText("")
-            self.source.setText("")
+            self._show_idle()
             self.cover.clear()
             self._bg = None
             self.update()
@@ -298,7 +357,6 @@ class NowPlaying(QWidget):
         self.title.setText(t.title)
         self.artist.setText(t.artist)
         self.album.setText(t.album)
-        self.source.setText(f"{'▶' if t.playing else '⏸'}  {t.source}")
 
         if prev is None or (prev.title, prev.artist, prev.album) != (t.title, t.artist, t.album):
             self._set_art(t.art)
@@ -349,7 +407,6 @@ class NowPlaying(QWidget):
         self.title.set_marquee_scale(scale)
         self.artist.setFont(QFont("Sans Serif", max(9, round(13 * scale))))
         self.album.setFont(QFont("Sans Serif", max(8, round(10 * scale))))
-        self.source.setFont(QFont("Sans Serif", max(7, round(9 * scale))))
         time_font = QFont("Sans Serif", max(7, round(9 * scale)))
         self.t_cur.setFont(time_font)
         self.t_tot.setFont(time_font)
@@ -440,30 +497,23 @@ class NowPlaying(QWidget):
 
     def contextMenuEvent(self, e) -> None:
         m = QMenu(self)
-        if sys.platform.startswith("linux"):
-            sources = m.addMenu("Fonte de áudio")
-            automatic = QAction("Automático", sources, checkable=True)
-            automatic.setChecked(self._selected_player is None)
-            automatic.triggered.connect(
-                lambda checked=False: self._select_player(None)
+        sources = m.addMenu("Fonte de áudio")
+        automatic = QAction("Automático", sources, checkable=True)
+        automatic.setChecked(self._selected_player is None)
+        automatic.triggered.connect(lambda checked=False: self._select_player(None))
+        sources.addAction(automatic)
+        if self._players:
+            sources.addSeparator()
+        for label, player in player_labels(self._players):
+            action = QAction(label, sources, checkable=True)
+            action.setChecked(self._selected_player == player)
+            action.triggered.connect(
+                lambda checked=False, selected=player: self._select_player(selected)
             )
-            sources.addAction(automatic)
-            if self._players:
-                sources.addSeparator()
-            counts: dict[str, int] = {}
-            for player in self._players:
-                name = player.split(".")[0]
-                counts[name] = counts.get(name, 0) + 1
-            for player in self._players:
-                name = player.split(".")[0]
-                label = name if counts[name] == 1 else player
-                action = QAction(label, sources, checkable=True)
-                action.setChecked(self._selected_player == player)
-                action.triggered.connect(
-                    lambda checked=False, selected=player: self._select_player(selected)
-                )
-                sources.addAction(action)
-            m.addSeparator()
+            sources.addAction(action)
+        m.addSeparator()
+        if self._obs_url:
+            m.addAction("Copiar URL do OBS", lambda: QApplication.clipboard().setText(self._obs_url))
         top = QAction("Sempre no topo", m, checkable=True)
         top.setChecked(bool(self.windowFlags() & Qt.WindowStaysOnTopHint))
         top.toggled.connect(self._set_top)
@@ -474,6 +524,8 @@ class NowPlaying(QWidget):
     def _select_player(self, player: str | None) -> None:
         self._selected_player = player
         self.poller.select_player(player)
+        if self._settings is not None:
+            self._settings.player = player  # lembra para a próxima abertura
 
     def _set_top(self, on: bool) -> None:
         self.setWindowFlag(Qt.WindowStaysOnTopHint, on)
@@ -483,10 +535,3 @@ class NowPlaying(QWidget):
         self.poller.requestInterruption()
         self.poller.wait(2000)
         super().closeEvent(e)
-
-
-def run(state=None, selected_player: str | None = None) -> None:
-    app = QApplication(sys.argv)
-    w = NowPlaying(state, selected_player)
-    w.show()
-    sys.exit(app.exec())

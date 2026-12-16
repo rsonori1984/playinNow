@@ -6,12 +6,33 @@ Linux   -> MPRIS via `playerctl` (apt install playerctl)
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 import sys
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
+
+
+def display_name(player: str) -> str:
+    """Nome curto para o menu: 'brave.instance5849' -> 'brave', 'Deezer.6202176..._hash' -> 'Deezer'."""
+    name = player.split("!")[0]
+    if name.lower().endswith(".exe"):
+        name = name[:-4]
+    name = re.sub(r"_[a-z0-9]{13}$", "", name)  # sufixo de hash de apps da Microsoft Store
+    parts = [p for p in name.split(".") if p]
+    if len(parts) > 1 and parts[0].casefold() == "microsoft":
+        return parts[1]
+    return parts[0] if parts else player
+
+
+def player_labels(players: list[str]) -> list[tuple[str, str]]:
+    """[(rótulo, id)] para menus: nome curto, ou o id completo se dois players tiverem o mesmo nome."""
+    counts: dict[str, int] = {}
+    for p in players:
+        counts[display_name(p)] = counts.get(display_name(p), 0) + 1
+    return [(display_name(p) if counts[display_name(p)] == 1 else p, p) for p in players]
 
 
 @dataclass
@@ -40,8 +61,40 @@ class WindowsProvider:
         self._art_key = None
         self._art: Optional[bytes] = None
 
-    def get(self) -> Optional[Track]:
-        return self._loop.run_until_complete(self._get())
+    @staticmethod
+    def _key(sess) -> str:
+        """Identificador estável do app (não muda quando o app reinicia)."""
+        return (sess.source_app_user_model_id or "").replace(".exe", "").split("!")[0]
+
+    @staticmethod
+    def _resolve(selected: str, keys: list[str]) -> Optional[str]:
+        """Aceita o identificador completo ou o nome curto (ex.: 'deezer'), se for único."""
+        keys = list(dict.fromkeys(keys))
+        wanted = selected.casefold()
+        for key in keys:
+            if key.casefold() == wanted:
+                return key
+        matches = [k for k in keys if display_name(k).casefold() == wanted]
+        return matches[0] if len(matches) == 1 else None
+
+    def list_players(self) -> list[str]:
+        return self._loop.run_until_complete(self._list_players())
+
+    def resolve_player(self, selected: str, players: list[str]) -> Optional[str]:
+        """Id atual do player escolhido, ou None se ele não está disponível."""
+        return self._resolve(selected, players)
+
+    async def _list_players(self) -> list[str]:
+        mgr = await self._Manager.request_async()
+        keys = [self._key(s) for s in mgr.get_sessions()]
+        return [k for k in dict.fromkeys(keys) if k]
+
+    def get(
+        self,
+        selected_player: Optional[str] = None,
+        players: Optional[list[str]] = None,  # ignorado: mantido por compatibilidade com o Linux
+    ) -> Optional[Track]:
+        return self._loop.run_until_complete(self._get(selected_player))
 
     async def _read_thumbnail(self, ref) -> Optional[bytes]:
         from winsdk.windows.storage.streams import (
@@ -61,20 +114,33 @@ class WindowsProvider:
         reader.read_bytes(data)
         return bytes(data)
 
-    async def _get(self) -> Optional[Track]:
+    async def _get(self, selected_player: Optional[str] = None) -> Optional[Track]:
         mgr = await self._Manager.request_async()
-        sess = mgr.get_current_session()
-        if sess is None:
-            return None
+        sessions = list(mgr.get_sessions())
 
-        props = await sess.try_get_media_properties_async()
-        if props is None or not (props.title or props.artist):
-            return None
+        if selected_player:
+            # fonte escolhida: nunca cai para outro app
+            key = self._resolve(selected_player, [self._key(s) for s in sessions])
+            candidates = [s for s in sessions if key and self._key(s) == key]
+        else:
+            # automático: a sessão "atual" do Windows primeiro
+            current = mgr.get_current_session()
+            current_key = self._key(current) if current is not None else None
+            candidates = sorted(sessions, key=lambda s: self._key(s) != current_key)
 
-        info = sess.get_playback_info()
+        found = []  # (sessão, propriedades, tocando?)
+        for sess in candidates:
+            props = await sess.try_get_media_properties_async()
+            if props is None or not (props.title or props.artist):
+                continue
+            playing = int(sess.get_playback_info().playback_status) == 4  # 4 = PLAYING
+            found.append((sess, props, playing))
+        if not found:
+            return None
+        # prefere quem está tocando
+        sess, props, playing = next((f for f in found if f[2]), found[0])
+
         tl = sess.get_timeline_properties()
-        playing = int(info.playback_status) == 4  # 4 = PLAYING
-
         # posição: o SMTC só atualiza em eventos, então extrapolamos
         position = tl.position.total_seconds()
         if playing:
@@ -85,7 +151,7 @@ class WindowsProvider:
                 pass
         duration = (tl.end_time - tl.start_time).total_seconds()
 
-        key = (props.title, props.artist, props.album_title)
+        key = (self._key(sess), props.title, props.artist, props.album_title)
         if key != self._art_key:
             self._art_key = key
             self._art = None
@@ -103,9 +169,7 @@ class WindowsProvider:
             position=position,
             duration=duration,
             playing=playing,
-            source=(sess.source_app_user_model_id or "")
-            .replace(".exe", "")
-            .split("!")[0],
+            source=self._key(sess),
         )
 
 
@@ -153,6 +217,18 @@ class LinuxProvider:
     def list_players(self) -> list[str]:
         return [p.strip() for p in self._run("-l").splitlines() if p.strip()]
 
+    def resolve_player(self, selected: str, players: list[str]) -> Optional[str]:
+        """Id atual do player escolhido, ou None se ele não está disponível.
+
+        O número da instância (brave.instance123) muda quando o app reinicia, então, se o id
+        exato sumiu, aceita o único player com o mesmo nome base.
+        """
+        if selected in players:
+            return selected
+        base = selected.split(".")[0].casefold()
+        matches = [p for p in players if p.split(".")[0].casefold() == base]
+        return matches[0] if len(matches) == 1 else None
+
     def get(
         self,
         selected_player: Optional[str] = None,
@@ -168,15 +244,10 @@ class LinuxProvider:
             players = self.list_players()
 
         if selected_player:
-            if selected_player not in players:
-                matches = [
-                    player
-                    for player in players
-                    if player.split(".")[0].casefold() == selected_player.casefold()
-                ]
-                if len(matches) != 1:
-                    return None
-                selected_player = matches[0]
+            resolved = self.resolve_player(selected_player, players)
+            if resolved is None:
+                return None
+            selected_player = resolved
             row = parse(
                 self._run("-p", selected_player, "metadata", "--format", self.FMT)
             )

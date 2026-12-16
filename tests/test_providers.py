@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from providers import LinuxProvider
+from providers import LinuxProvider, player_labels
 
 
 class LinuxProviderTests(unittest.TestCase):
@@ -58,6 +58,27 @@ class LinuxProviderTests(unittest.TestCase):
             track = provider.get(selected, players)
 
         self.assertIsNone(track)
+
+    def test_resolve_player_follows_renamed_instance(self) -> None:
+        provider = LinuxProvider()
+        players = ["brave.instance9", "spotify"]
+        self.assertEqual(provider.resolve_player("brave.instance1", players), "brave.instance9")
+        self.assertEqual(provider.resolve_player("spotify", players), "spotify")
+        self.assertEqual(provider.resolve_player("brave", players), "brave.instance9")
+        self.assertIsNone(provider.resolve_player("vlc", players))
+
+    def test_resolve_player_is_ambiguous_with_two_instances(self) -> None:
+        provider = LinuxProvider()
+        players = ["brave.instance8", "brave.instance9"]
+        self.assertIsNone(provider.resolve_player("brave.instance1", players))
+        self.assertEqual(provider.resolve_player("brave.instance8", players), "brave.instance8")
+
+    def test_player_labels_use_full_id_only_for_duplicates(self) -> None:
+        self.assertEqual(
+            player_labels(["brave.instance8", "brave.instance9", "spotify"]),
+            [("brave.instance8", "brave.instance8"), ("brave.instance9", "brave.instance9"), ("spotify", "spotify")],
+        )
+        self.assertEqual(player_labels(["brave.instance8"]), [("brave", "brave.instance8")])
 
 
 if __name__ == "__main__":

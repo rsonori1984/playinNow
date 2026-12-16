@@ -2,14 +2,14 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<title>Now Playing Overlay</title>
+<title>Playin' Now  Overlay</title>
 <!--
   OBS: Fontes > + > Navegador
   URL:    http://127.0.0.1:8765/overlay
   Largura 620, Altura 220 (ajuste à vontade). Fundo é transparente.
 
   Parâmetros opcionais na URL:
-    ?hide=album,source     esconde campos (title,artist,album,source,progress)
+    ?hide=album            esconde campos (title,artist,album,progress)
     ?accent=ff5577         cor fixa da barra (hex, sem #)
     ?scale=1.2             escala do cartão
     ?autohide=1            some quando nada estiver tocando/pausado
@@ -73,7 +73,6 @@
   }
   #artist { font-size: calc(18px * var(--content-scale)); opacity: .88; margin-top: calc(2px * var(--content-scale)); }
   #album { font-size: calc(14px * var(--content-scale)); opacity: .6; margin-top: calc(2px * var(--content-scale)); }
-  #source { font-size: calc(12px * var(--content-scale)); opacity: .5; margin-top: calc(10px * var(--content-scale)); letter-spacing: .04em; text-transform: uppercase; }
   #progress { margin-top: calc(10px * var(--content-scale)); }
   #bar { height: calc(6px * var(--content-scale)); border-radius: calc(3px * var(--content-scale)); background: rgba(255,255,255,.2); overflow: hidden; }
   #fill { height: 100%; width: 0; background: var(--accent); border-radius: calc(3px * var(--content-scale)); }
@@ -91,7 +90,6 @@
     <div id="title" class="line"></div>
     <div id="artist" class="line"></div>
     <div id="album" class="line"></div>
-    <div id="source" class="line"></div>
     <div id="progress">
       <div id="bar"><div id="fill"></div></div>
       <div id="times"><span id="cur">0:00</span><span id="tot">0:00</span></div>
@@ -124,7 +122,7 @@ if (q.get("scale")) {
     if (scale !== 1) $("card").classList.add("scaled");
   }
 }
-for (const id of ["title", "artist", "album", "source"]) if (hide.includes(id)) $(id).style.display = "none";
+for (const id of ["title", "artist", "album"]) if (hide.includes(id)) $(id).style.display = "none";
 if (hide.includes("progress")) $("progress").style.display = "none";
 
 function $(id) { return document.getElementById(id); }
@@ -176,14 +174,14 @@ function render(t) {
   const card = $("card");
   if (!t.active || (autohide && !t.playing && !hold)) { card.classList.add("hidden"); lastId = null; return; }
   card.classList.remove("hidden");
+  // o álbum pode chegar depois do título (busca online), então é atualizado à parte
+  $("album").textContent = t.album;
+  $("album").style.display = hide.includes("album") || !t.album ? "none" : "";
   if (t.id !== lastId) {
     lastId = t.id;
     titleText = t.title;
     renderTitle();
     $("artist").textContent = t.artist;
-    $("album").textContent = t.album;
-    $("album").style.display = hide.includes("album") || !t.album ? "none" : "";
-    $("source").textContent = t.source;
     const url = t.has_cover ? "/cover?v=" + t.id : "";
     $("cover").style.backgroundImage = url ? `url(${url})` : "none";
     $("bg").style.backgroundImage = url ? `url(${url})` : "none";

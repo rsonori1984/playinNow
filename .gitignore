@@ -4,10 +4,23 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
 
 # Virtual environments
 .venv/
 venv/
 
+# Build do executável (PyInstaller)
+build/
+dist/
+*.egg-info/
+
 # OBS text output
 nowplaying.txt
+
+# Editores e sistema operacional
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

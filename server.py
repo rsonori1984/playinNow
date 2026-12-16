@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
-from providers import Track, make_provider
+from album_lookup import AlbumLookup
+from providers import Track, display_name, make_provider
 
 HERE = Path(__file__).parent
 
@@ -37,7 +39,7 @@ class State:
                 self._id = ""
             else:
                 h = hashlib.md5(
-                    f"{t.title}|{t.artist}|{t.album}".encode()
+                    f"{t.title}|{t.artist}".encode()
                     + (hashlib.md5(t.art).digest() if t.art else b"")
                 )
                 self._id = h.hexdigest()[:12]
@@ -65,7 +67,6 @@ class State:
             "title": t.title,
             "artist": t.artist,
             "album": t.album,
-            "source": t.source,
             "playing": t.playing,
             "position": t.position,
             "duration": t.duration,
@@ -130,19 +131,49 @@ def start_server(state: State, host: str = "127.0.0.1", port: int = 8765) -> Thr
     return httpd
 
 
+def log(message: str) -> None:
+    """print seguro: em executável sem console (Windows) o stdout não existe."""
+    if sys.stdout is not None:
+        print(message, flush=True)
+
+
 def run_headless(
     state: State,
     interval: float = 1.0,
     selected_player: Optional[str] = None,
+    album_lookup: bool = True,
 ) -> None:
     """Loop de leitura sem interface gráfica."""
-    provider = make_provider()
+    try:
+        provider = make_provider()
+    except Exception as e:  # noqa: BLE001
+        log(f"erro: {e}")
+        raise SystemExit(1)
+    lookup = AlbumLookup() if album_lookup else None
+    last_available = None
+    last_error = None
     while True:
         try:
+            players = provider.list_players()
+            available = True
             if selected_player:
-                state.update(provider.get(selected_player))
-            else:
-                state.update(provider.get())
+                resolved = provider.resolve_player(selected_player, players)
+                available = resolved is not None
+                selected_player = resolved or selected_player
+            if available != last_available:
+                if not available:
+                    log(
+                        f"AVISO: a fonte '{display_name(selected_player)}' não está disponível. "
+                        "A leitura volta sozinha quando o app abrir; ou use --player para trocar."
+                    )
+                elif last_available is False:
+                    log(f"Fonte '{display_name(selected_player)}' disponível.")
+                last_available = available
+            track = provider.get(selected_player, players)
+            state.update(lookup.enrich(track) if lookup else track)
+            last_error = None
         except Exception as e:  # noqa: BLE001
-            print("erro:", e)
+            if str(e) != last_error:  # não repete a mesma mensagem a cada segundo
+                last_error = str(e)
+                log(f"erro: {e}")
         time.sleep(interval)

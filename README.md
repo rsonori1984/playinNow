@@ -1,7 +1,7 @@
-# Now Playing
+# Playin' Now 
 
 Janela flutuante que mostra a música tocando no sistema: capa (com fundo desfocado),
-título, artista, álbum, app de origem e barra de progresso.
+título, artista, álbum e barra de progresso.
 
 ## Como funciona
 
@@ -24,8 +24,49 @@ python main.py
 ```
 
 Arraste para mover e redimensione pelas bordas. Clique com o botão direito para escolher a
-**Fonte de áudio** (Automático ou um player MPRIS detectado, como Rambox ou Brave), alternar
+**Fonte de áudio** (Automático ou um app detectado, como Spotify, Deezer ou Brave), alternar
 "Sempre no topo" ou sair. Ao escolher um player, o app não troca para outra fonte se ele parar.
+
+## Modos de execução
+
+Ao abrir sem opções, o app pergunta como você quer usar (a última escolha vem marcada):
+
+- **Janela principal:** só a janela flutuante.
+- **Somente OBS:** sem janela principal. Abre o servidor web para o OBS e um painel pequeno com o
+  link para copiar, a escolha da fonte de áudio e o botão Sair.
+- **Janela principal e OBS:** os dois. No menu da janela (botão direito) há "Copiar URL do OBS".
+
+Para pular a pergunta: `--mode window`, `--mode obs` ou `--mode both` (`--obs` é o mesmo que `--mode both`).
+
+## Fonte de áudio lembrada
+
+A fonte escolhida no menu (ou no painel do modo OBS) é salva e usada na próxima abertura. Se ela não
+estiver disponível (por exemplo, o Deezer está fechado), o app avisa com uma mensagem e mostra
+"Fonte indisponível" no lugar da música. Ele não troca de fonte sozinho: quando o app abrir, a leitura
+volta automaticamente, ou você escolhe outra no menu. A opção `--player` vale só para aquela execução.
+
+As configurações ficam em `%APPDATA%\playinNow\settings.json` (Windows) ou
+`~/.config/playinNow/settings.json` (Linux). Apague o arquivo para esquecer tudo.
+
+## Executáveis (Linux e Windows)
+
+O executável é gerado com PyInstaller e já inclui Python, PySide6 e o overlay:
+
+```bash
+pip install -r requirements.txt pyinstaller
+pyinstaller playinnow.spec --noconfirm
+# resultado: dist/playinNow (Linux) ou dist/playinNow.exe (Windows)
+```
+
+Cada sistema gera o próprio executável (não dá para gerar o do Windows no Linux e vice-versa). O
+workflow `.github/workflows/build.yml` faz os dois: em *Actions > build > Run workflow* (ou ao criar
+uma tag `v*`), baixe os arquivos em *Artifacts*. Ele usa Python 3.12.
+
+- **Linux:** ainda precisa do `playerctl` instalado no sistema (`sudo apt install playerctl`).
+- **Windows:** o executável não é assinado, então o SmartScreen pode avisar na primeira vez
+  ("Mais informações" > "Executar assim mesmo").
+- O executável aceita as mesmas opções (`--mode`, `--player`, `--port`...). No Windows ele não abre
+  terminal, então mensagens de erro de linha de comando não aparecem.
 
 ## Integração com o OBS
 
@@ -35,7 +76,8 @@ python main.py --obs --headless      # só o servidor (não precisa de PySide6)
 python main.py --obs --headless --player rambox.instance123
 ```
 
-Use `playerctl -l` para descobrir o identificador do player a passar em `--player`.
+Em `--player`, no Linux use um nome listado por `playerctl -l`; no Windows use o nome do app
+(ex.: `--player deezer`) ou o identificador completo que aparece no menu.
 Na janela, a seleção da fonte também controla os dados enviados ao OBS.
 
 **Opção 1 – Browser Source (recomendado):** no OBS, Fontes > + > Navegador, URL
@@ -48,10 +90,14 @@ redimensioná-la com escala no OBS; se a saída de vídeo for reduzida, use o fi
 Configurações > Vídeo.
 Parâmetros opcionais na URL:
 
-- `?hide=album,source,progress` esconde campos
+- `?hide=album,progress` esconde campos
 - `?accent=ff5577` cor fixa da barra (senão usa a cor da capa)
 - `?scale=1.2` escala do cartão
 - `?autohide=1&hold=0` some quando nada estiver tocando (ou pausado)
+
+**Álbum:** alguns apps (como o Deezer no Windows) não informam o álbum. Nesse caso o app
+consulta a API pública do Deezer com artista e título, uma vez por faixa, e só aceita o resultado
+se os dois baterem. Isso envia artista e título ao Deezer; use `--no-album-lookup` para desativar.
 
 **Opção 2 – Fonte de Texto:** `python main.py --obs --text-file nowplaying.txt`, e no OBS
 use Texto (GDI+/FreeType2) > "Ler de arquivo". O arquivo fica vazio quando pausado.
