@@ -21,22 +21,25 @@
     font-family: "Segoe UI", "Inter", system-ui, sans-serif; }
   #card {
 
-        position: relative;
+    position: relative;
     width: 100%;
-    height: 100%;
+    /* height: 100%; */
     box-sizing: border-box;
     padding: calc(20px * var(--content-scale));
     display: flex;
     gap: calc(20px * var(--content-scale));
-    align-items: stretch;
+    align-items: center;
     border-radius: calc(22px * var(--content-scale));
     color: #fff;
     overflow: hidden;
     background: rgba(24, 24, 28, .92);
+    transform: scale(var(--scale));
     transform-origin: top left;
     transition: opacity .5s ease, transform .5s ease;
     flex-direction: row;
     flex-wrap: nowrap;
+    align-content: center;
+    justify-content: center;
 
     /* position: relative; width: 100%; height: 100%; box-sizing: border-box;
     padding: calc(20px * var(--content-scale));
