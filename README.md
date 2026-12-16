@@ -43,6 +43,9 @@ Na janela, a seleção da fonte também controla os dados enviados ao OBS.
 propriedades da fonte Browser para redimensionar o overlay). Capa, textos e barra de progresso
 se ampliam ou reduzem junto com a janela e com as dimensões da fonte; títulos longos rolam
 automaticamente como um letreiro. O fundo é transparente.
+Para manter o texto nítido, configure a fonte Browser no tamanho final usado na cena e evite
+redimensioná-la com escala no OBS; se a saída de vídeo for reduzida, use o filtro Lanczos em
+Configurações > Vídeo.
 Parâmetros opcionais na URL:
 
 - `?hide=album,source,progress` esconde campos

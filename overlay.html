@@ -20,15 +20,35 @@
   html, body { width: 100%; height: 100%; margin: 0; background: transparent; overflow: hidden;
     font-family: "Segoe UI", "Inter", system-ui, sans-serif; }
   #card {
-    position: relative; width: 100%; height: 100%; box-sizing: border-box;
+
+        position: relative;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    padding: calc(20px * var(--content-scale));
+    display: flex;
+    gap: calc(20px * var(--content-scale));
+    align-items: stretch;
+    border-radius: calc(22px * var(--content-scale));
+    color: #fff;
+    overflow: hidden;
+    background: rgba(24, 24, 28, .92);
+    transform-origin: top left;
+    transition: opacity .5s ease, transform .5s ease;
+    flex-direction: row;
+    flex-wrap: nowrap;
+
+    /* position: relative; width: 100%; height: 100%; box-sizing: border-box;
     padding: calc(20px * var(--content-scale));
     display: flex; gap: calc(20px * var(--content-scale)); align-items: center;
     border-radius: calc(22px * var(--content-scale)); color: #fff; overflow: hidden;
     background: rgba(24,24,28,.92);
     transform: scale(var(--scale)); transform-origin: top left;
-    transition: opacity .5s ease, transform .5s ease;
+    transition: opacity .5s ease, transform .5s ease; */
   }
-  #card.hidden { opacity: 0; transform: scale(var(--scale)) translateY(12px); }
+  #card.hidden { opacity: 0; transform: translateY(12px); }
+  #card.scaled { transform: scale(var(--scale)); }
+  #card.hidden.scaled { transform: scale(var(--scale)) translateY(12px); }
   #bg { position: absolute; inset: calc(-30px * var(--content-scale)); background-size: cover;
     background-position: center; filter: blur(calc(28px * var(--content-scale))) saturate(1.3);
     opacity: .55; z-index: 0; transition: background-image .4s; }
@@ -94,7 +114,13 @@ window.addEventListener("resize", () => {
 });
 updateContentScale();
 if (fixedAccent) document.documentElement.style.setProperty("--accent", "#" + fixedAccent);
-if (q.get("scale")) document.documentElement.style.setProperty("--scale", q.get("scale"));
+if (q.get("scale")) {
+  const scale = Number(q.get("scale"));
+  if (Number.isFinite(scale) && scale > 0) {
+    document.documentElement.style.setProperty("--scale", scale);
+    if (scale !== 1) $("card").classList.add("scaled");
+  }
+}
 for (const id of ["title", "artist", "album", "source"]) if (hide.includes(id)) $(id).style.display = "none";
 if (hide.includes("progress")) $("progress").style.display = "none";
 
