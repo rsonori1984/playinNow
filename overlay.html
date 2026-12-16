@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Now Playing Overlay</title>
+<!--
+  OBS: Fontes > + > Navegador
+  URL:    http://127.0.0.1:8765/overlay
+  Largura 620, Altura 220 (ajuste à vontade). Fundo é transparente.
+
+  Parâmetros opcionais na URL:
+    ?hide=album,source     esconde campos (title,artist,album,source,progress)
+    ?accent=ff5577         cor fixa da barra (hex, sem #)
+    ?scale=1.2             escala do cartão
+    ?autohide=1            some quando nada estiver tocando/pausado
+    ?hold=0                (com autohide) não manter visível quando pausado
+-->
+<style>
+  :root { --accent: #1db954; --scale: 1; --content-scale: 1; }
+  html, body { width: 100%; height: 100%; margin: 0; background: transparent; overflow: hidden;
+    font-family: "Segoe UI", "Inter", system-ui, sans-serif; }
+  #card {
+    position: relative; width: 100%; height: 100%; box-sizing: border-box;
+    padding: calc(20px * var(--content-scale));
+    display: flex; gap: calc(20px * var(--content-scale)); align-items: center;
+    border-radius: calc(22px * var(--content-scale)); color: #fff; overflow: hidden;
+    background: rgba(24,24,28,.92);
+    transform: scale(var(--scale)); transform-origin: top left;
+    transition: opacity .5s ease, transform .5s ease;
+  }
+  #card.hidden { opacity: 0; transform: scale(var(--scale)) translateY(12px); }
+  #bg { position: absolute; inset: calc(-30px * var(--content-scale)); background-size: cover;
+    background-position: center; filter: blur(calc(28px * var(--content-scale))) saturate(1.3);
+    opacity: .55; z-index: 0; transition: background-image .4s; }
+  #shade { position: absolute; inset: 0; background: rgba(0,0,0,.35); z-index: 0; }
+  #cover, #info { position: relative; z-index: 1; }
+  #cover { width: calc(160px * var(--content-scale)); height: calc(160px * var(--content-scale));
+    border-radius: calc(14px * var(--content-scale)); flex: none;
+    background: #333 center/cover; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+  #info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+  .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #title { font-size: calc(26px * var(--content-scale)); font-weight: 700; line-height: 1.2; }
+  #title.marquee { text-overflow: clip; }
+  #title-track { display: flex; width: max-content; gap: calc(48px * var(--content-scale)); }
+  #title-track > span { flex: none; }
+  #title.marquee #title-track { animation: marquee var(--marquee-duration) linear infinite; }
+  @keyframes marquee {
+    0%, 12% { transform: translateX(0); }
+    88%, 100% { transform: translateX(var(--marquee-offset)); }
+  }
+  #artist { font-size: calc(18px * var(--content-scale)); opacity: .88; margin-top: calc(2px * var(--content-scale)); }
+  #album { font-size: calc(14px * var(--content-scale)); opacity: .6; margin-top: calc(2px * var(--content-scale)); }
+  #source { font-size: calc(12px * var(--content-scale)); opacity: .5; margin-top: calc(10px * var(--content-scale)); letter-spacing: .04em; text-transform: uppercase; }
+  #progress { margin-top: calc(10px * var(--content-scale)); }
+  #bar { height: calc(6px * var(--content-scale)); border-radius: calc(3px * var(--content-scale)); background: rgba(255,255,255,.2); overflow: hidden; }
+  #fill { height: 100%; width: 0; background: var(--accent); border-radius: calc(3px * var(--content-scale)); }
+  #times { display: flex; justify-content: space-between; font-size: calc(12px * var(--content-scale)); opacity: .6; margin-top: calc(4px * var(--content-scale));
+    font-variant-numeric: tabular-nums; }
+  .swap { animation: swap .6s ease; }
+  @keyframes swap { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<div id="card" class="hidden">
+  <div id="bg"></div><div id="shade"></div>
+  <div id="cover"></div>
+  <div id="info">
+    <div id="title" class="line"></div>
+    <div id="artist" class="line"></div>
+    <div id="album" class="line"></div>
+    <div id="source" class="line"></div>
+    <div id="progress">
+      <div id="bar"><div id="fill"></div></div>
+      <div id="times"><span id="cur">0:00</span><span id="tot">0:00</span></div>
+    </div>
+  </div>
+</div>
+<script>
+const q = new URLSearchParams(location.search);
+const hide = (q.get("hide") || "").split(",").map(s => s.trim());
+const fixedAccent = q.get("accent");
+const autohide = q.get("autohide") === "1";
+const hold = q.get("hold") !== "0";
+function updateContentScale() {
+  const scale = Math.max(
+    0.35,
+    Math.min(window.innerWidth / 620, window.innerHeight / 220) * 0.8
+  );
+  document.documentElement.style.setProperty("--content-scale", scale.toFixed(3));
+}
+window.addEventListener("resize", () => {
+  updateContentScale();
+  requestAnimationFrame(renderTitle);
+});
+updateContentScale();
+if (fixedAccent) document.documentElement.style.setProperty("--accent", "#" + fixedAccent);
+if (q.get("scale")) document.documentElement.style.setProperty("--scale", q.get("scale"));
+for (const id of ["title", "artist", "album", "source"]) if (hide.includes(id)) $(id).style.display = "none";
+if (hide.includes("progress")) $("progress").style.display = "none";
+
+function $(id) { return document.getElementById(id); }
+const fmt = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+
+let cur = null, fetchedAt = performance.now(), lastId = null;
+let titleText = "";
+
+function renderTitle() {
+  const title = $("title");
+  title.classList.remove("marquee");
+  title.textContent = titleText;
+  requestAnimationFrame(() => {
+    if (!titleText || title.scrollWidth <= title.clientWidth) return;
+
+    const track = document.createElement("span");
+    track.id = "title-track";
+    const first = document.createElement("span");
+    first.textContent = titleText;
+    const copy = first.cloneNode(true);
+    copy.setAttribute("aria-hidden", "true");
+    track.append(first, copy);
+
+    title.replaceChildren(track);
+    const scale = parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue("--content-scale")
+    ) || 1;
+    const distance = first.getBoundingClientRect().width + 48 * scale;
+    title.style.setProperty("--marquee-offset", `${-distance}px`);
+    title.style.setProperty("--marquee-duration", `${Math.max(8, distance / 30)}s`);
+    title.classList.add("marquee");
+  });
+}
+
+function accentFromImage(url) {
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement("canvas"); c.width = c.height = 1;
+    const g = c.getContext("2d"); g.drawImage(img, 0, 0, 1, 1);
+    const [r, gr, b] = g.getImageData(0, 0, 1, 1).data;
+    const m = Math.max(r, gr, b, 1), k = Math.min(255 / m, 2.2);   // clareia a cor média
+    const f = v => Math.min(255, Math.round(v * k));
+    document.documentElement.style.setProperty("--accent", `rgb(${f(r)},${f(gr)},${f(b)})`);
+  };
+  img.src = url;
+}
+
+function render(t) {
+  const card = $("card");
+  if (!t.active || (autohide && !t.playing && !hold)) { card.classList.add("hidden"); lastId = null; return; }
+  card.classList.remove("hidden");
+  if (t.id !== lastId) {
+    lastId = t.id;
+    titleText = t.title;
+    renderTitle();
+    $("artist").textContent = t.artist;
+    $("album").textContent = t.album;
+    $("album").style.display = hide.includes("album") || !t.album ? "none" : "";
+    $("source").textContent = t.source;
+    const url = t.has_cover ? "/cover?v=" + t.id : "";
+    $("cover").style.backgroundImage = url ? `url(${url})` : "none";
+    $("bg").style.backgroundImage = url ? `url(${url})` : "none";
+    if (url && !fixedAccent) accentFromImage(url);
+    const info = $("info"); info.classList.remove("swap"); void info.offsetWidth; info.classList.add("swap");
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/now", { cache: "no-store" });
+    cur = await r.json(); fetchedAt = performance.now();
+    render(cur);
+  } catch (e) { /* servidor fora do ar: mantém o último estado */ }
+  setTimeout(poll, 1000);
+}
+
+function tick() {
+  if (cur && cur.active) {
+    let pos = cur.position + (cur.playing ? (performance.now() - fetchedAt) / 1000 : 0);
+    if (cur.duration) pos = Math.min(pos, cur.duration);
+    $("cur").textContent = fmt(pos);
+    $("tot").textContent = fmt(cur.duration);
+    $("fill").style.width = (cur.duration ? 100 * pos / cur.duration : 0) + "%";
+  }
+  requestAnimationFrame(tick);
+}
+poll(); tick();
+</script>
+</body>
+</html>

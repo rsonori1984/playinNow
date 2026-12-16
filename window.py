@@ -1,0 +1,492 @@
+"""Janela flutuante (PySide6). Iniciada por main.py."""
+from __future__ import annotations
+
+import sys
+import time
+from threading import Lock
+
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QFont,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPixmap,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from providers import LinuxProvider, Track, make_provider
+
+COVER = 168
+RADIUS = 22
+
+
+def fmt_time(s: float) -> str:
+    s = max(0, int(s))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def rounded_cover(pix: QPixmap, size: int, radius: int) -> QPixmap:
+    pix = pix.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    x = (pix.width() - size) // 2
+    y = (pix.height() - size) // 2
+    pix = pix.copy(x, y, size, size)
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, size, size), radius, radius)
+    p.setClipPath(path)
+    p.drawPixmap(0, 0, pix)
+    p.end()
+    return out
+
+
+def accent_from(pix: QPixmap) -> QColor:
+    c = pix.toImage().scaled(1, 1, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).pixelColor(0, 0)
+    h, s, l, _ = c.getHsl()
+    c.setHsl(max(h, 0), min(255, s + 40), max(l, 150))
+    return c
+
+
+class Poller(QThread):
+    changed = Signal(object)  # Track | None
+    error = Signal(str)
+    players_changed = Signal(object)
+
+    def __init__(self, selected_player: str | None = None) -> None:
+        super().__init__()
+        self._selection_lock = Lock()
+        self._selected_player = selected_player
+
+    def select_player(self, player: str | None) -> None:
+        with self._selection_lock:
+            self._selected_player = player
+
+    def run(self) -> None:
+        try:
+            provider = make_provider()
+        except Exception as e:  # noqa: BLE001
+            self.error.emit(str(e))
+            return
+        known_players: list[str] = []
+        while not self.isInterruptionRequested():
+            try:
+                if isinstance(provider, LinuxProvider):
+                    players = provider.list_players()
+                    if players != known_players:
+                        known_players = players
+                        self.players_changed.emit(players)
+                    with self._selection_lock:
+                        selected_player = self._selected_player
+                    self.changed.emit(provider.get(selected_player, players))
+                else:
+                    self.changed.emit(provider.get())
+            except Exception as e:  # noqa: BLE001
+                self.error.emit(str(e))
+            self.msleep(1000)
+
+
+class Progress(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedHeight(6)
+        self.ratio = 0.0
+        self.color = QColor("#1db954")
+
+    def set(self, ratio: float, color: QColor) -> None:
+        self.ratio, self.color = max(0.0, min(1.0, ratio)), color
+        self.update()
+
+    def paintEvent(self, _) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 50))
+        radius = r.height() / 2
+        p.drawRoundedRect(r, radius, radius)
+        p.setBrush(self.color)
+        p.drawRoundedRect(
+            QRectF(0, 0, r.width() * self.ratio, r.height()), radius, radius
+        )
+
+
+class MarqueeLabel(QLabel):
+    def __init__(self) -> None:
+        super().__init__()
+        self._text_width = 0
+        self._offset = 0.0
+        self._gap = 48
+        self._hold_ticks = 20
+        self._overflow = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._advance)
+
+    def setText(self, text: str) -> None:
+        if text == self.text():
+            return
+        super().setText(text)
+        self._measure(reset=True)
+
+    def set_marquee_scale(self, scale: float) -> None:
+        self._gap = round(48 * scale)
+        self._measure(reset=True)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._measure()
+
+    def _measure(self, reset: bool = False) -> None:
+        self._text_width = self.fontMetrics().horizontalAdvance(self.text())
+        self._overflow = self._text_width > self.contentsRect().width()
+        if not self._overflow:
+            self._offset = 0.0
+            self._timer.stop()
+        else:
+            if reset:
+                self._offset = 0.0
+                self._hold_ticks = 20
+            if not self._timer.isActive():
+                self._timer.start()
+        self.update()
+
+    def _advance(self) -> None:
+        if self._hold_ticks:
+            self._hold_ticks -= 1
+        else:
+            self._offset += 1
+            if self._offset >= self._text_width + self._gap:
+                self._offset = 0.0
+                self._hold_ticks = 20
+        self.update()
+
+    def paintEvent(self, e) -> None:
+        if not self._overflow:
+            super().paintEvent(e)
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.setFont(self.font())
+        p.setPen(QColor("white"))
+        rect = self.contentsRect()
+        metrics = self.fontMetrics()
+        baseline = rect.top() + (rect.height() - metrics.height()) // 2 + metrics.ascent()
+        x = rect.left() - self._offset
+        p.setClipRect(rect)
+        p.drawText(QPointF(x, baseline), self.text())
+        p.drawText(QPointF(x + self._text_width + self._gap, baseline), self.text())
+
+
+class NowPlaying(QWidget):
+    def __init__(self, state=None, selected_player: str | None = None) -> None:
+        super().__init__()
+        self.state = state  # server.State opcional (integração OBS)
+        self._selected_player = selected_player
+        self._players: list[str] = []
+        self.setWindowTitle("Now Playing")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setMouseTracking(True)
+        self.setMinimumSize(360, 180)
+        self.resize(560, COVER + 48)
+        self._drag: QPoint | None = None
+        self._resize_edges: tuple[bool, bool, bool, bool] | None = None
+        self._resize_origin: QPoint | None = None
+        self._resize_geometry: QRect | None = None
+        self._content_scale = 1.0
+        self._bg: QPixmap | None = None
+        self._accent = QColor("#1db954")
+        self._track: Track | None = None
+        self._fetched_at = time.monotonic()
+
+        self.cover = QLabel()
+        self.cover.setMinimumSize(80, 80)
+        self.cover.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.cover.setScaledContents(True)
+        self.title = MarqueeLabel()
+        self.title.setText("Nada tocando")
+        self.title.setFont(QFont("Sans Serif", 19, QFont.Bold))
+        self.artist = QLabel("Toque algo no Spotify, YouTube, VLC…")
+        self.artist.setFont(QFont("Sans Serif", 13))
+        self.album = QLabel("")
+        self.album.setFont(QFont("Sans Serif", 10))
+        self.source = QLabel("")
+        self.source.setFont(QFont("Sans Serif", 9))
+        for w in (self.title, self.artist, self.album, self.source):
+            w.setWordWrap(False)
+            w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.title.setStyleSheet("color:white;")
+        self.artist.setStyleSheet("color:rgba(255,255,255,0.85);")
+        self.album.setStyleSheet("color:rgba(255,255,255,0.6);")
+        self.source.setStyleSheet("color:rgba(255,255,255,0.45);")
+
+        self.bar = Progress()
+        self.t_cur = QLabel("0:00")
+        self.t_tot = QLabel("0:00")
+        for t in (self.t_cur, self.t_tot):
+            t.setStyleSheet("color:rgba(255,255,255,0.6);")
+            t.setFont(QFont("Sans Serif", 9))
+        times = QHBoxLayout()
+        times.addWidget(self.t_cur)
+        times.addStretch()
+        times.addWidget(self.t_tot)
+
+        self.info_layout = QVBoxLayout()
+        self.info_layout.setSpacing(2)
+        self.info_layout.addWidget(self.title)
+        self.info_layout.addWidget(self.artist)
+        self.info_layout.addWidget(self.album)
+        self.info_layout.addStretch()
+        self.info_layout.addWidget(self.source)
+        self.info_layout.addWidget(self.bar)
+        self.info_layout.addLayout(times)
+
+        self.root_layout = QHBoxLayout(self)
+        self.root_layout.setContentsMargins(24, 24, 24, 24)
+        self.root_layout.setSpacing(20)
+        self.root_layout.addWidget(self.cover)
+        self.root_layout.addLayout(self.info_layout, 1)
+        self._apply_content_scale()
+
+        self.ticker = QTimer(self)
+        self.ticker.timeout.connect(self._tick)
+        self.ticker.start(250)
+
+        self.poller = Poller(selected_player)
+        self.poller.changed.connect(self.on_track)
+        self.poller.error.connect(self.on_error)
+        self.poller.players_changed.connect(self.on_players_changed)
+        self.poller.start()
+
+    # ---- dados ----
+    def on_error(self, msg: str) -> None:
+        self.title.setText("Erro")
+        self.artist.setText(msg)
+
+    def on_players_changed(self, players: list[str]) -> None:
+        self._players = players
+
+    def on_track(self, t: Track | None) -> None:
+        prev = self._track
+        self._track = t
+        if self.state is not None:
+            self.state.update(t)
+        self._fetched_at = time.monotonic()
+        if t is None:
+            self.title.setText("Nada tocando")
+            self.artist.setText("Toque algo no Spotify, YouTube, VLC…")
+            self.album.setText("")
+            self.source.setText("")
+            self.cover.clear()
+            self._bg = None
+            self.update()
+            return
+
+        self.title.setText(t.title)
+        self.artist.setText(t.artist)
+        self.album.setText(t.album)
+        self.source.setText(f"{'▶' if t.playing else '⏸'}  {t.source}")
+
+        if prev is None or (prev.title, prev.artist, prev.album) != (t.title, t.artist, t.album):
+            self._set_art(t.art)
+
+    def _set_art(self, data: bytes | None) -> None:
+        pix = QPixmap()
+        if data and pix.loadFromData(data):
+            self.cover.setPixmap(rounded_cover(pix, COVER, 14))
+            self._bg = pix.scaled(32, 32, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            self._accent = accent_from(pix)
+        else:
+            self.cover.clear()
+            self._bg = None
+            self._accent = QColor("#1db954")
+        self.update()
+
+    def _tick(self) -> None:
+        t = self._track
+        if not t:
+            self.bar.set(0, self._accent)
+            return
+        pos = t.position + ((time.monotonic() - self._fetched_at) if t.playing else 0)
+        if t.duration:
+            pos = min(pos, t.duration)
+        self.t_cur.setText(fmt_time(pos))
+        self.t_tot.setText(fmt_time(t.duration))
+        self.bar.set(pos / t.duration if t.duration else 0, self._accent)
+
+    # ---- pintura / interação ----
+    def resizeEvent(self, e) -> None:
+        if hasattr(self, "root_layout"):
+            self._apply_content_scale()
+        super().resizeEvent(e)
+
+    def _apply_content_scale(self) -> None:
+        scale = min(self.width() / 560, self.height() / (COVER + 48))
+        scale = max(0.65, min(2.0, scale))
+        self._content_scale = scale
+
+        margin = round(24 * scale)
+        self.root_layout.setContentsMargins(margin, margin, margin, margin)
+        self.root_layout.setSpacing(round(20 * scale))
+        self.info_layout.setSpacing(round(2 * scale))
+
+        cover_size = max(80, min(round(COVER * scale), self.height() - 2 * margin))
+        self.cover.setFixedSize(cover_size, cover_size)
+        self.title.setFont(QFont("Sans Serif", max(12, round(19 * scale)), QFont.Bold))
+        self.title.set_marquee_scale(scale)
+        self.artist.setFont(QFont("Sans Serif", max(9, round(13 * scale))))
+        self.album.setFont(QFont("Sans Serif", max(8, round(10 * scale))))
+        self.source.setFont(QFont("Sans Serif", max(7, round(9 * scale))))
+        time_font = QFont("Sans Serif", max(7, round(9 * scale)))
+        self.t_cur.setFont(time_font)
+        self.t_tot.setFont(time_font)
+        self.bar.setFixedHeight(max(4, round(6 * scale)))
+
+    def paintEvent(self, _) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        path = QPainterPath()
+        radius = RADIUS * self._content_scale
+        path.addRoundedRect(QRectF(self.rect()), radius, radius)
+        p.setClipPath(path)
+        p.fillRect(self.rect(), QColor(24, 24, 28))
+        if self._bg:  # capa minúscula esticada = blur barato
+            p.drawPixmap(self.rect(), self._bg)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 140))
+
+    def mousePressEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton:
+            edges = self._edges_at(e.position().toPoint())
+            if any(edges):
+                self._resize_edges = edges
+                self._resize_origin = e.globalPosition().toPoint()
+                self._resize_geometry = self.geometry()
+                self._drag = None
+            else:
+                self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e) -> None:
+        if (
+            self._resize_edges is not None
+            and self._resize_origin is not None
+            and self._resize_geometry is not None
+            and e.buttons() & Qt.LeftButton
+        ):
+            dx = e.globalPosition().toPoint().x() - self._resize_origin.x()
+            dy = e.globalPosition().toPoint().y() - self._resize_origin.y()
+            top_edge, bottom_edge, left_edge, right_edge = self._resize_edges
+            geometry = self._resize_geometry
+            left, top = geometry.x(), geometry.y()
+            right, bottom = left + geometry.width(), top + geometry.height()
+            if left_edge:
+                left = min(left + dx, right - self.minimumWidth())
+            elif right_edge:
+                right = max(right + dx, left + self.minimumWidth())
+            if top_edge:
+                top = min(top + dy, bottom - self.minimumHeight())
+            elif bottom_edge:
+                bottom = max(bottom + dy, top + self.minimumHeight())
+            self.setGeometry(left, top, right - left, bottom - top)
+            return
+        if self._drag is not None and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag)
+            return
+        self._set_resize_cursor(self._edges_at(e.position().toPoint()))
+
+    def mouseReleaseEvent(self, _) -> None:
+        self._drag = None
+        self._resize_edges = None
+        self._resize_origin = None
+        self._resize_geometry = None
+        self.unsetCursor()
+
+    def _edges_at(self, pos: QPoint) -> tuple[bool, bool, bool, bool]:
+        margin = 8
+        return (
+            pos.y() < margin,
+            pos.y() >= self.height() - margin,
+            pos.x() < margin,
+            pos.x() >= self.width() - margin,
+        )
+
+    def _set_resize_cursor(self, edges: tuple[bool, bool, bool, bool]) -> None:
+        top, bottom, left, right = edges
+        if (top and left) or (bottom and right):
+            cursor = Qt.SizeFDiagCursor
+        elif (top and right) or (bottom and left):
+            cursor = Qt.SizeBDiagCursor
+        elif left or right:
+            cursor = Qt.SizeHorCursor
+        elif top or bottom:
+            cursor = Qt.SizeVerCursor
+        else:
+            self.unsetCursor()
+            return
+        self.setCursor(cursor)
+
+    def contextMenuEvent(self, e) -> None:
+        m = QMenu(self)
+        if sys.platform.startswith("linux"):
+            sources = m.addMenu("Fonte de áudio")
+            automatic = QAction("Automático", sources, checkable=True)
+            automatic.setChecked(self._selected_player is None)
+            automatic.triggered.connect(
+                lambda checked=False: self._select_player(None)
+            )
+            sources.addAction(automatic)
+            if self._players:
+                sources.addSeparator()
+            counts: dict[str, int] = {}
+            for player in self._players:
+                name = player.split(".")[0]
+                counts[name] = counts.get(name, 0) + 1
+            for player in self._players:
+                name = player.split(".")[0]
+                label = name if counts[name] == 1 else player
+                action = QAction(label, sources, checkable=True)
+                action.setChecked(self._selected_player == player)
+                action.triggered.connect(
+                    lambda checked=False, selected=player: self._select_player(selected)
+                )
+                sources.addAction(action)
+            m.addSeparator()
+        top = QAction("Sempre no topo", m, checkable=True)
+        top.setChecked(bool(self.windowFlags() & Qt.WindowStaysOnTopHint))
+        top.toggled.connect(self._set_top)
+        m.addAction(top)
+        m.addAction("Sair", QApplication.quit)
+        m.exec(e.globalPos())
+
+    def _select_player(self, player: str | None) -> None:
+        self._selected_player = player
+        self.poller.select_player(player)
+
+    def _set_top(self, on: bool) -> None:
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, on)
+        self.show()
+
+    def closeEvent(self, e) -> None:
+        self.poller.requestInterruption()
+        self.poller.wait(2000)
+        super().closeEvent(e)
+
+
+def run(state=None, selected_player: str | None = None) -> None:
+    app = QApplication(sys.argv)
+    w = NowPlaying(state, selected_player)
+    w.show()
+    sys.exit(app.exec())
