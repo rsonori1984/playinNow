@@ -1,19 +1,32 @@
 """Fluxo com interface gráfica: pergunta o modo e abre janela e/ou painel do OBS."""
 from __future__ import annotations
 
+# from curses import window
 import sys
 
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtGui import QIcon
 
 from panels import ControlWindow, ModeDialog
 from server import State, log, start_server
 from settings import Settings
 from window import NowPlaying
+from pathlib import Path
+
+def resource_path(relative_path):
+    base_path = getattr(
+        sys,
+        "_MEIPASS",
+        Path(__file__).resolve().parent
+    )
+    return str(Path(base_path) / relative_path)
 
 
 def run_gui(args, settings: Settings) -> None:
     app = QApplication(sys.argv)
-
+    # app.setWindowIcon(QIcon(resource_path("assets/imgs/icon.png")))
+    icon = QIcon(resource_path("assets/imgs/icon.png"))
+    app.setWindowIcon(icon)
     mode = args.mode
     if mode is None:
         dialog = ModeDialog(settings.mode)
@@ -47,5 +60,6 @@ def run_gui(args, settings: Settings) -> None:
         window = ControlWindow(state, url, selected, lookup, settings)
     else:
         window = NowPlaying(state, selected, lookup, settings, obs_url=url)
+    window.setWindowIcon(icon)
     window.show()
     sys.exit(app.exec())

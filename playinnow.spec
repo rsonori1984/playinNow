@@ -13,7 +13,9 @@ if sys.platform.startswith("win"):
 a = Analysis(
     ["main.py"],
     pathex=["."],
-    datas=[("overlay.html", ".")],  # página do overlay servida ao OBS
+    datas=[
+    ("overlay.html", "."),
+    ("assets/imgs/icon.png", "assets/imgs"),],  # página do overlay servida ao OBS
     hiddenimports=hiddenimports,
     excludes=["tkinter"],
 )
@@ -25,6 +27,7 @@ exe = EXE(
     a.datas,
     [],
     name="playinNow",
+    icon="assets/icons/icon.ico",
     debug=False,
     strip=False,
     upx=False,
