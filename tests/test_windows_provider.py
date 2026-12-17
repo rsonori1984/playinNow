@@ -2,6 +2,7 @@ import asyncio
 import sys
 import types
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 
 from providers import WindowsProvider, display_name
@@ -101,6 +102,80 @@ class WindowsProviderTests(unittest.TestCase):
         provider = make_provider(FakeManager([]))
         self.assertIsNone(provider.get())
         self.assertEqual(provider.list_players(), [])
+
+
+class WindowsArtTests(unittest.TestCase):
+    def make(self, thumbnail):
+        sess = FakeSession(SPOTIFY, "Song", "Artist")
+        sess._props.thumbnail = thumbnail
+        provider = make_provider(FakeManager([sess], current=sess))
+        return provider, sess
+
+    def test_stale_thumbnail_is_replaced_shortly_after_track_change(self) -> None:
+        provider, _ = self.make(object())
+        reads = iter([b"previous-track-cover", b"new-cover"])
+
+        async def read(ref):
+            return next(reads)
+
+        clock = [1000.0]
+        with patch.object(provider, "_read_thumbnail", side_effect=read), patch(
+            "providers.time.monotonic", side_effect=lambda: clock[0]
+        ):
+            self.assertEqual(provider.get().art, b"previous-track-cover")
+            clock[0] += 2.5
+            self.assertEqual(provider.get().art, b"new-cover")
+
+    def test_thumbnail_is_not_reread_every_second(self) -> None:
+        provider, _ = self.make(object())
+        calls = []
+
+        async def read(ref):
+            calls.append(1)
+            return b"cover"
+
+        clock = [1000.0]
+        with patch.object(provider, "_read_thumbnail", side_effect=read), patch(
+            "providers.time.monotonic", side_effect=lambda: clock[0]
+        ):
+            provider.get()
+            clock[0] += 1
+            provider.get()
+            self.assertEqual(len(calls), 1)
+            clock[0] += 20  # janela de 10 s acabou e já há capa: para de reler
+            provider.get()
+            provider.get()
+            self.assertEqual(len(calls), 1)
+
+    def test_missing_thumbnail_is_picked_up_when_it_appears(self) -> None:
+        provider, sess = self.make(None)
+
+        async def read(ref):
+            return b"late-cover"
+
+        clock = [1000.0]
+        with patch.object(provider, "_read_thumbnail", side_effect=read), patch(
+            "providers.time.monotonic", side_effect=lambda: clock[0]
+        ):
+            self.assertIsNone(provider.get().art)
+            clock[0] += 30
+            sess._props.thumbnail = object()
+            self.assertEqual(provider.get().art, b"late-cover")
+
+    def test_refresh_rereads_thumbnail(self) -> None:
+        provider, _ = self.make(object())
+        reads = iter([b"one", b"two"])
+
+        async def read(ref):
+            return next(reads)
+
+        clock = [1000.0]
+        with patch.object(provider, "_read_thumbnail", side_effect=read), patch(
+            "providers.time.monotonic", side_effect=lambda: clock[0]
+        ):
+            self.assertEqual(provider.get().art, b"one")
+            provider.refresh()
+            self.assertEqual(provider.get().art, b"two")
 
 
 class DisplayNameTests(unittest.TestCase):

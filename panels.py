@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from providers import Track, display_name, player_labels
+from version import __version__
 from window import Poller, idle_text, warn_source_unavailable
 
 MODE_OPTIONS = (
@@ -32,7 +33,7 @@ class ModeDialog(QDialog):
 
     def __init__(self, current: str | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("playinNow")
+        self.setWindowTitle(f"playinNow {__version__}")
         layout = QVBoxLayout(self)
         title = QLabel("Como você quer usar o playinNow?")
         title.setStyleSheet("font-size:15px; font-weight:600;")
@@ -85,7 +86,7 @@ class ControlWindow(QWidget):
         self._track: Track | None = None
         self._source_state_seen = False
         self._notice = None
-        self.setWindowTitle("playinNow – OBS")
+        self.setWindowTitle(f"playinNow {__version__} – OBS")
         self.setMinimumWidth(460)
 
         layout = QVBoxLayout(self)
@@ -120,9 +121,15 @@ class ControlWindow(QWidget):
         layout.addWidget(self.status)
         self._show_idle()
 
+        buttons = QHBoxLayout()
+        refresh_button = QPushButton("Atualizar capa e cores")
+        refresh_button.clicked.connect(self.refresh)
         quit_button = QPushButton("Sair")
         quit_button.clicked.connect(QApplication.quit)
-        layout.addWidget(quit_button, alignment=Qt.AlignRight)
+        buttons.addWidget(refresh_button)
+        buttons.addStretch()
+        buttons.addWidget(quit_button)
+        layout.addLayout(buttons)
 
         self.poller = Poller(selected_player, album_lookup)
         self.poller.changed.connect(self.on_track)
@@ -174,6 +181,12 @@ class ControlWindow(QWidget):
             self.combo.addItem(f"{display_name(selected)} (indisponível)", selected)
         self.combo.setCurrentIndex(max(0, self.combo.findData(selected)))
         self.combo.blockSignals(False)
+
+    def refresh(self) -> None:
+        """Releitura forçada da capa (e do overlay do OBS)."""
+        self.poller.refresh()
+        if self.state is not None:
+            self.state.refresh()
 
     def _on_activated(self, index: int) -> None:
         player = self.combo.itemData(index)

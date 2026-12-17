@@ -38,12 +38,40 @@ Ao abrir sem opções, o app pergunta como você quer usar (a última escolha ve
 
 Para pular a pergunta: `--mode window`, `--mode obs` ou `--mode both` (`--obs` é o mesmo que `--mode both`).
 
+## Versões
+
+A versão do app fica em um só lugar, o `version.py` (formato `MAJOR.MINOR.PATCH`), e aparece em
+`--version`, no título do diálogo inicial e do painel do OBS, no menu da janela e nas propriedades do
+`.exe` do Windows. O histórico está no `CHANGELOG.md`.
+
+Para lançar uma versão nova (por exemplo, `1.1.0`):
+
+```bash
+python tools/bump_version.py 1.1.0     # atualiza version.py e fecha a seção "Não lançado" do CHANGELOG
+git commit -am "versão 1.1.0"
+git tag v1.1.0 && git push && git push --tags
+```
+
+Ao enviar a tag, o GitHub Actions confere se ela bate com o `version.py`, roda os testes, gera os
+executáveis `playinNow-1.1.0-linux` e `playinNow-1.1.0-windows.exe` e os publica na página de Releases.
+No Linux, depois de baixar, dê permissão de execução: `chmod +x playinNow-1.1.0-linux`.
+Durante o desenvolvimento, anote as mudanças na seção "Não lançado" do CHANGELOG.
+
+## Capa ou cores que não atualizaram
+
+Se a capa ou as cores ficarem de uma faixa antiga, use **Atualizar capa e cores**: no menu da janela
+(botão direito) ou no botão do painel do modo OBS. Ele relê a capa, busca o álbum de novo e recarrega
+o overlay do OBS. O app também faz isso sozinho: relê a capa por alguns segundos depois de cada troca
+de faixa (o Windows costuma publicar o título antes da capa nova) e descarta o cache quando a faixa muda.
+
 ## Fonte de áudio lembrada
 
 A fonte escolhida no menu (ou no painel do modo OBS) é salva e usada na próxima abertura. Se ela não
 estiver disponível (por exemplo, o Deezer está fechado), o app avisa com uma mensagem e mostra
 "Fonte indisponível" no lugar da música. Ele não troca de fonte sozinho: quando o app abrir, a leitura
 volta automaticamente, ou você escolhe outra no menu. A opção `--player` vale só para aquela execução.
+
+O **Sempre no topo** (menu da janela) também é lembrado e começa desligado.
 
 As configurações ficam em `%APPDATA%\playinNow\settings.json` (Windows) ou
 `~/.config/playinNow/settings.json` (Linux). Apague o arquivo para esquecer tudo.

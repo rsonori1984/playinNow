@@ -14,9 +14,12 @@ Exemplos:
 import argparse
 import sys
 
+from version import __version__
+
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"playinNow {__version__}")
     ap.add_argument("--mode", choices=("window", "obs", "both"), help="pula a pergunta de modo")
     ap.add_argument("--obs", action="store_true", help="atalho para --mode both")
     ap.add_argument("--headless", action="store_true", help="só o servidor, sem nenhuma interface gráfica")

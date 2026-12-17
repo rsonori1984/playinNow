@@ -9,10 +9,16 @@ import asyncio
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
+
+
+ART_SETTLE_SECONDS = 10.0  # janela em que a capa é relida após trocar de faixa
+ART_RETRY_SECONDS = 2.0
+ART_MAX_TRIES = 10
 
 
 def display_name(player: str) -> str:
@@ -60,6 +66,12 @@ class WindowsProvider:
         self._loop = asyncio.new_event_loop()
         self._art_key = None
         self._art: Optional[bytes] = None
+        self._art_until = 0.0  # até quando reler a capa após uma troca de faixa
+        self._art_next = 0.0
+
+    def refresh(self) -> None:
+        """Descarta a capa guardada; a próxima leitura busca de novo."""
+        self._art_key = None
 
     @staticmethod
     def _key(sess) -> str:
@@ -151,15 +163,24 @@ class WindowsProvider:
                 pass
         duration = (tl.end_time - tl.start_time).total_seconds()
 
+        # O SMTC costuma publicar o título antes da capa nova (por instantes a miniatura ainda é a
+        # da faixa anterior). Por isso a capa é relida a cada 2 s nos primeiros 10 s da faixa e,
+        # se continuar ausente, até aparecer.
+        now = time.monotonic()
         key = (self._key(sess), props.title, props.artist, props.album_title)
         if key != self._art_key:
             self._art_key = key
             self._art = None
-            if props.thumbnail:
-                try:
-                    self._art = await self._read_thumbnail(props.thumbnail)
-                except Exception:
-                    self._art = None
+            self._art_until = now + ART_SETTLE_SECONDS
+            self._art_next = 0.0
+        if props.thumbnail and now >= self._art_next and (self._art is None or now < self._art_until):
+            self._art_next = now + ART_RETRY_SECONDS
+            try:
+                data = await self._read_thumbnail(props.thumbnail)
+                if data:
+                    self._art = data
+            except Exception:
+                pass
 
         return Track(
             title=props.title or "",
@@ -193,7 +214,10 @@ class LinuxProvider:
 
     def __init__(self) -> None:
         self._art_url = None
+        self._art_track: Optional[tuple[str, str]] = None
         self._art: Optional[bytes] = None
+        self._art_tries = 0
+        self._art_next = 0.0
 
     def _fetch_art(self, url: str) -> Optional[bytes]:
         if not url:
@@ -213,6 +237,10 @@ class LinuxProvider:
         except subprocess.TimeoutExpired:
             return ""
         return r.stdout
+
+    def refresh(self) -> None:
+        """Descarta a capa guardada; a próxima leitura busca de novo."""
+        self._art_url = None
 
     def list_players(self) -> list[str]:
         return [p.strip() for p in self._run("-l").splitlines() if p.strip()]
@@ -268,8 +296,16 @@ class LinuxProvider:
         rows.sort(key=lambda r: r[0] != "Playing")
         status, title, artist, album, art_url, length, pos, player = rows[0][:8]
 
-        if art_url != self._art_url:
-            self._art_url = art_url
+        # Rebusca quando a URL ou a faixa mudam (o Chromium pode reaproveitar o mesmo arquivo
+        # temporário) e tenta de novo, com intervalo, se a capa ainda não estava pronta.
+        now = time.monotonic()
+        track_key = (title, artist)
+        if art_url != self._art_url or track_key != self._art_track:
+            self._art_url, self._art_track = art_url, track_key
+            self._art, self._art_tries, self._art_next = None, 0, 0.0
+        if art_url and self._art is None and self._art_tries < ART_MAX_TRIES and now >= self._art_next:
+            self._art_tries += 1
+            self._art_next = now + ART_RETRY_SECONDS
             self._art = self._fetch_art(art_url)
 
         def us(v: str) -> float:

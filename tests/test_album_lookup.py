@@ -98,6 +98,20 @@ class AlbumLookupTests(unittest.TestCase):
         time.sleep(0.05)
         self.assertEqual(len(calls), 1)
 
+    def test_clear_forgets_cached_albums(self) -> None:
+        calls = []
+
+        def fetch(artist: str, title: str) -> str:
+            calls.append(1)
+            return "Album"
+
+        lookup = AlbumLookup(fetch)
+        lookup.enrich(self.track())
+        self.assertTrue(wait_for(lambda: lookup.enrich(self.track()).album == "Album"))
+        lookup.clear()
+        lookup.enrich(self.track())
+        self.assertTrue(wait_for(lambda: len(calls) == 2))
+
 
 if __name__ == "__main__":
     unittest.main()

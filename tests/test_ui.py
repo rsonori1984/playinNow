@@ -29,6 +29,11 @@ class FakeProvider:
         matches = [p for p in players if p.split(".")[0] == base]
         return matches[0] if len(matches) == 1 else None
 
+    refreshed = 0
+
+    def refresh(self) -> None:
+        self.refreshed += 1
+
     def get(self, selected=None, players=None):
         self.asked.append(selected)
         if selected and self.resolve_player(selected, self.players) is None:
@@ -37,6 +42,19 @@ class FakeProvider:
 
 
 TRACK = Track(title="Heaven and Hell", artist="Black Sabbath", album="X", playing=True, duration=100)
+
+
+def png_bytes(gray: int = 128) -> bytes:
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(QColor(gray, 255 - gray, gray))
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(data)
 
 
 class UiTests(unittest.TestCase):
@@ -115,6 +133,22 @@ class UiTests(unittest.TestCase):
         self.assertIsNone(w._notice)
         self.assertTrue(self.wait(lambda: w.title.text() == "Heaven and Hell"))
 
+    def test_window_is_not_always_on_top_by_default(self) -> None:
+        w = self.make(window.NowPlaying, FakeProvider([], None), None, None, False, self.settings)
+        self.assertFalse(bool(w.windowFlags() & window.Qt.WindowStaysOnTopHint))
+
+    def test_always_on_top_is_remembered(self) -> None:
+        w = self.make(window.NowPlaying, FakeProvider([], None), None, None, False, self.settings)
+        w._set_top(True)
+        self.assertTrue(Settings(self.settings.path).always_on_top)
+        self.assertTrue(bool(w.windowFlags() & window.Qt.WindowStaysOnTopHint))
+        w._set_top(False)
+        self.assertFalse(Settings(self.settings.path).always_on_top)
+
+        self.settings.always_on_top = True
+        again = self.make(window.NowPlaying, FakeProvider([], None), None, None, False, self.settings)
+        self.assertTrue(bool(again.windowFlags() & window.Qt.WindowStaysOnTopHint))
+
     def test_window_saves_chosen_source(self) -> None:
         provider = FakeProvider(["spotify"], TRACK)
         w = self.make(window.NowPlaying, provider, None, None, False, self.settings)
@@ -122,6 +156,50 @@ class UiTests(unittest.TestCase):
         self.assertEqual(Settings(self.settings.path).player, "spotify")
         w._select_player(None)
         self.assertIsNone(Settings(self.settings.path).player)
+
+    def test_window_applies_cover_that_arrives_after_the_title(self) -> None:
+        provider = FakeProvider(["spotify"], Track(title="Song", artist="A", playing=True, duration=10))
+        w = self.make(window.NowPlaying, provider, None, None, False, self.settings)
+        w.show()
+        self.assertTrue(self.wait(lambda: w.title.text() == "Song"))
+        self.assertTrue(w.cover.pixmap() is None or w.cover.pixmap().isNull())
+        provider.track = Track(title="Song", artist="A", playing=True, duration=10, art=png_bytes())
+        self.assertTrue(self.wait(lambda: w.cover.pixmap() is not None and not w.cover.pixmap().isNull()))
+
+    def test_window_replaces_cover_when_art_changes_for_same_track(self) -> None:
+        first, second = png_bytes(255), png_bytes(0)
+        provider = FakeProvider(["spotify"], Track(title="Song", artist="A", art=first, duration=10))
+        w = self.make(window.NowPlaying, provider, None, None, False, self.settings)
+        w.show()
+        self.assertTrue(self.wait(lambda: w._bg is not None))
+        before = w._accent.name()
+        provider.track = Track(title="Song", artist="A", art=second, duration=10)
+        self.assertTrue(self.wait(lambda: w._accent.name() != before))
+
+    def test_track_change_clears_provider_cache(self) -> None:
+        provider = FakeProvider(["spotify"], Track(title="One", artist="A", duration=10))
+        w = self.make(window.NowPlaying, provider, None, None, False, self.settings)
+        w.show()
+        self.assertTrue(self.wait(lambda: provider.refreshed >= 1))
+        count = provider.refreshed
+        time.sleep(1.3)
+        self.app.processEvents()
+        self.assertEqual(provider.refreshed, count)  # mesma faixa: não limpa de novo
+        provider.track = Track(title="Two", artist="A", duration=10)
+        self.assertTrue(self.wait(lambda: provider.refreshed > count))
+
+    def test_refresh_action_clears_provider_and_bumps_overlay_state(self) -> None:
+        from server import State
+
+        provider = FakeProvider(["spotify"], TRACK)
+        state = State()
+        w = self.make(window.NowPlaying, provider, state, None, False, self.settings)
+        w.show()
+        self.assertTrue(self.wait(lambda: state.snapshot().get("active")))
+        count, old_id = provider.refreshed, state.snapshot()["id"]
+        w.refresh()
+        self.assertTrue(self.wait(lambda: provider.refreshed > count))
+        self.assertNotEqual(state.snapshot()["id"], old_id)
 
     # ---- painel do modo OBS ----
     def test_control_window_lists_sources_and_saves_choice(self) -> None:

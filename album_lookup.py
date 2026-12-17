@@ -100,6 +100,11 @@ class AlbumLookup:
             ).start()
         return replace(track, album=album) if album else track
 
+    def clear(self) -> None:
+        """Esquece os álbuns já buscados (troca de faixa e botão de atualizar)."""
+        with self._lock:
+            self._cache.clear()
+
     def _work(self, key: tuple[str, str], artist: str, title: str) -> None:
         try:
             album = self._fetch(artist, title)

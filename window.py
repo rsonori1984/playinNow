@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from album_lookup import AlbumLookup
 from providers import Track, display_name, make_provider, player_labels
+from version import __version__
 
 COVER = 168
 RADIUS = 22
@@ -96,10 +97,16 @@ class Poller(QThread):
         self._selected_player = selected_player
         self._lookup = AlbumLookup() if album_lookup else None
         self._last_source_state = None
+        self._last_identity = None
+        self._refresh_requested = False
 
     def select_player(self, player: str | None) -> None:
         with self._selection_lock:
             self._selected_player = player
+
+    def refresh(self) -> None:
+        """Pede ao loop de leitura para descartar capa e álbum guardados."""
+        self._refresh_requested = True
 
     def run(self) -> None:
         try:
@@ -110,6 +117,11 @@ class Poller(QThread):
         known_players: list[str] = []
         while not self.isInterruptionRequested():
             try:
+                if self._refresh_requested:
+                    self._refresh_requested = False
+                    provider.refresh()
+                    if self._lookup is not None:
+                        self._lookup.clear()
                 players = provider.list_players()
                 if players != known_players:
                     known_players = players
@@ -126,6 +138,13 @@ class Poller(QThread):
                     self._last_source_state = (selected_player, available)
                     self.source_state.emit(selected_player, available)
                 track = provider.get(selected_player, players)
+                identity = (track.title, track.artist) if track else None
+                if identity != self._last_identity:
+                    # faixa trocou/terminou: descarta capa e álbum guardados, nada velho passa adiante
+                    self._last_identity = identity
+                    provider.refresh()
+                    if self._lookup is not None:
+                        self._lookup.clear()
                 if self._lookup is not None:
                     track = self._lookup.enrich(track)  # álbum, se o player não informa
                 self.changed.emit(track)
@@ -245,7 +264,10 @@ class NowPlaying(QWidget):
         self._notice = None
         self._players: list[str] = []
         self.setWindowTitle("Playin' Now ")
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        flags = Qt.FramelessWindowHint
+        if settings is not None and settings.always_on_top:  # lembrado entre aberturas
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setMouseTracking(True)
         self.setMinimumSize(360, 180)
@@ -358,7 +380,9 @@ class NowPlaying(QWidget):
         self.artist.setText(t.artist)
         self.album.setText(t.album)
 
-        if prev is None or (prev.title, prev.artist, prev.album) != (t.title, t.artist, t.album):
+        # Reaplica capa e cores quando a faixa muda OU quando a capa chega/troca depois do título.
+        # Os providers devolvem o mesmo objeto de bytes enquanto a capa não muda.
+        if prev is None or (prev.title, prev.artist) != (t.title, t.artist) or prev.art is not t.art:
             self._set_art(t.art)
 
     def _set_art(self, data: bytes | None) -> None:
@@ -512,14 +536,24 @@ class NowPlaying(QWidget):
             )
             sources.addAction(action)
         m.addSeparator()
+        m.addAction("Atualizar capa e cores", self.refresh)
         if self._obs_url:
             m.addAction("Copiar URL do OBS", lambda: QApplication.clipboard().setText(self._obs_url))
         top = QAction("Sempre no topo", m, checkable=True)
         top.setChecked(bool(self.windowFlags() & Qt.WindowStaysOnTopHint))
         top.toggled.connect(self._set_top)
         m.addAction(top)
+        m.addSeparator()
+        about = m.addAction(f"playinNow v{__version__}")
+        about.setEnabled(False)
         m.addAction("Sair", QApplication.quit)
         m.exec(e.globalPos())
+
+    def refresh(self) -> None:
+        """Releitura forçada da capa e do tema (e do overlay, se o servidor estiver ligado)."""
+        self.poller.refresh()
+        if self.state is not None:
+            self.state.refresh()
 
     def _select_player(self, player: str | None) -> None:
         self._selected_player = player
@@ -530,6 +564,8 @@ class NowPlaying(QWidget):
     def _set_top(self, on: bool) -> None:
         self.setWindowFlag(Qt.WindowStaysOnTopHint, on)
         self.show()
+        if self._settings is not None:
+            self._settings.always_on_top = on
 
     def closeEvent(self, e) -> None:
         self.poller.requestInterruption()

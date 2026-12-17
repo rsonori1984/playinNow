@@ -29,8 +29,23 @@ class State:
         self._lock = threading.Lock()
         self._track: Optional[Track] = None
         self._id = ""
+        self._epoch = 0  # sobe quando o usuário pede "atualizar": força o overlay a recarregar
         self._text_file = Path(text_file) if text_file else None
         self._last_text = None
+
+    def refresh(self) -> None:
+        """Muda o id da faixa atual: o overlay recarrega capa e cores."""
+        with self._lock:
+            self._epoch += 1
+            if self._track is not None:
+                self._id = self._make_id(self._track)
+
+    def _make_id(self, t: Track) -> str:
+        h = hashlib.md5(
+            f"{t.title}|{t.artist}|{self._epoch}".encode()
+            + (hashlib.md5(t.art).digest() if t.art else b"")
+        )
+        return h.hexdigest()[:12]
 
     def update(self, t: Optional[Track]) -> None:
         with self._lock:
@@ -38,11 +53,7 @@ class State:
             if t is None:
                 self._id = ""
             else:
-                h = hashlib.md5(
-                    f"{t.title}|{t.artist}".encode()
-                    + (hashlib.md5(t.art).digest() if t.art else b"")
-                )
-                self._id = h.hexdigest()[:12]
+                self._id = self._make_id(t)
         self._write_text(t)
 
     def _write_text(self, t: Optional[Track]) -> None:
@@ -152,6 +163,7 @@ def run_headless(
     lookup = AlbumLookup() if album_lookup else None
     last_available = None
     last_error = None
+    last_identity = None
     while True:
         try:
             players = provider.list_players()
@@ -170,6 +182,12 @@ def run_headless(
                     log(f"Fonte '{display_name(selected_player)}' disponível.")
                 last_available = available
             track = provider.get(selected_player, players)
+            identity = (track.title, track.artist) if track else None
+            if identity != last_identity:  # faixa trocou/terminou: não carrega capa nem álbum velhos
+                last_identity = identity
+                provider.refresh()
+                if lookup:
+                    lookup.clear()
             state.update(lookup.enrich(track) if lookup else track)
             last_error = None
         except Exception as e:  # noqa: BLE001

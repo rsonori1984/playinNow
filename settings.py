@@ -60,6 +60,15 @@ class Settings:
         self._set("mode", value if value in MODES else None)
 
     @property
+    def always_on_top(self) -> bool:
+        """Janela principal sempre no topo (padrão: desligado)."""
+        return self._data.get("always_on_top") is True
+
+    @always_on_top.setter
+    def always_on_top(self, value: bool) -> None:
+        self._set("always_on_top", bool(value))
+
+    @property
     def player(self) -> Optional[str]:
         """Última fonte escolhida; None = Automático."""
         value = self._data.get("player")

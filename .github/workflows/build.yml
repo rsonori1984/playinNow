@@ -13,9 +13,11 @@ jobs:
         include:
           - os: ubuntu-22.04 # glibc mais antigo: o binário roda em mais distribuições
             artifact: playinNow-linux
+            suffix: linux
             exe: dist/playinNow
           - os: windows-latest
             artifact: playinNow-windows
+            suffix: windows.exe
             exe: dist/playinNow.exe
     runs-on: ${{ matrix.os }}
     steps:
@@ -24,6 +26,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12" # winsdk/PySide6 ainda não têm pacotes para versões muito novas
+
+      - name: Versão
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(python -c "from version import __version__; print(__version__)")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Versão do app: $VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "A tag $GITHUB_REF_NAME não bate com a versão em version.py (v$VERSION). Rode tools/bump_version.py e crie a tag de novo."
+            exit 1
+          fi
 
       - name: Bibliotecas do Qt (Linux)
         if: runner.os == 'Linux'
@@ -52,7 +66,31 @@ jobs:
           curl -fsS http://127.0.0.1:8765/api/now
           kill $PID || true
 
+      - name: Nomear o arquivo com a versão
+        shell: bash
+        run: |
+          mkdir -p release
+          cp "${{ matrix.exe }}" "release/playinNow-${{ steps.version.outputs.version }}-${{ matrix.suffix }}"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.exe }}
+          name: ${{ matrix.artifact }}-${{ steps.version.outputs.version }}
+          path: release/*
+
+  release:
+    # Só quando a execução vem de uma tag vX.Y.Z: publica os executáveis na página de Releases
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true

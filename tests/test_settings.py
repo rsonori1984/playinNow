@@ -40,6 +40,19 @@ class SettingsTests(unittest.TestCase):
         s.mode = "invalid"
         self.assertIsNone(s.mode)
 
+    def test_always_on_top_defaults_to_off_and_persists(self) -> None:
+        s = Settings(self.path)
+        self.assertFalse(s.always_on_top)
+        s.always_on_top = True
+        self.assertTrue(Settings(self.path).always_on_top)
+        s.always_on_top = False
+        self.assertFalse(Settings(self.path).always_on_top)
+
+    def test_always_on_top_ignores_invalid_values(self) -> None:
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"always_on_top": "yes"}), encoding="utf-8")
+        self.assertFalse(Settings(self.path).always_on_top)
+
     def test_corrupted_file_does_not_crash(self) -> None:
         self.path.parent.mkdir(parents=True)
         self.path.write_text("{ not json", encoding="utf-8")
