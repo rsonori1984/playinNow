@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QSizePolicy,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +33,80 @@ from version import __version__
 
 COVER = 168
 RADIUS = 22
+
+def register_window(window: QWidget) -> None:
+    app = QApplication.instance()
+    if app is None:
+        return
+    windows = getattr(app, "_playinnow_windows", None)
+    if windows is None:
+        windows = []
+        app._playinnow_windows = windows
+        app.aboutToQuit.connect(stop_playinnow_workers)
+    if window not in windows:
+        windows.append(window)
+
+
+def stop_playinnow_workers() -> None:
+    app = QApplication.instance()
+    if app is None:
+        return
+    for window in getattr(app, "_playinnow_windows", []):
+        poller = getattr(window, "poller", None)
+        if poller is not None and poller.isRunning():
+            poller.requestInterruption()
+            poller.wait(3000)
+
+
+def quit_application() -> None:
+    app = QApplication.instance()
+    if app is not None:
+        app._playinnow_quitting = True
+    stop_playinnow_workers()
+    if app is not None:
+        app.quit()
+
+
+def ensure_system_tray(window: QWidget) -> QSystemTrayIcon:
+    app = QApplication.instance()
+    app.setQuitOnLastWindowClosed(False)
+    tray = getattr(app, "_playinnow_tray", None)
+    if isinstance(tray, QSystemTrayIcon):
+        return tray
+
+    tray = QSystemTrayIcon(app)
+    tray.setIcon(app.windowIcon())
+    tray.setToolTip("playinNow")
+    menu = QMenu()
+    restore = menu.addAction("Abrir playinNow")
+    restore.triggered.connect(lambda: _restore_window(window))
+    minimize = menu.addAction("Minimizar para a bandeja ao fechar")
+    minimize.setCheckable(True)
+    settings = getattr(window, "_settings", None)
+    minimize.setChecked(bool(settings and settings.minimize_to_tray))
+    minimize.toggled.connect(
+        lambda enabled: setattr(settings, "minimize_to_tray", enabled)
+        if settings is not None
+        else None
+    )
+    menu.addSeparator()
+    quit_action = menu.addAction("Encerrar aplicativo")
+    quit_action.triggered.connect(quit_application)
+    tray.setContextMenu(menu)
+    tray.activated.connect(
+        lambda reason: _restore_window(window)
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick)
+        else None
+    )
+    tray.show()
+    app._playinnow_tray = tray
+    return tray
+
+
+def _restore_window(window: QWidget) -> None:
+    window.show()
+    window.raise_()
+    window.activateWindow()
 
 
 def fmt_time(s: float) -> str:
@@ -337,6 +412,7 @@ class NowPlaying(QWidget):
         self.poller.players_changed.connect(self.on_players_changed)
         self.poller.source_state.connect(self.on_source_state)
         self.poller.start()
+        register_window(self)
 
     # ---- dados ----
     def on_error(self, msg: str) -> None:
@@ -539,6 +615,10 @@ class NowPlaying(QWidget):
         m.addAction("Atualizar capa e cores", self.refresh)
         if self._obs_url:
             m.addAction("Copiar URL do OBS", lambda: QApplication.clipboard().setText(self._obs_url))
+        minimize = QAction("Minimizar para a bandeja ao fechar", m, checkable=True)
+        minimize.setChecked(bool(self._settings and self._settings.minimize_to_tray))
+        minimize.toggled.connect(self._set_minimize_to_tray)
+        m.addAction(minimize)
         top = QAction("Sempre no topo", m, checkable=True)
         top.setChecked(bool(self.windowFlags() & Qt.WindowStaysOnTopHint))
         top.toggled.connect(self._set_top)
@@ -546,7 +626,7 @@ class NowPlaying(QWidget):
         m.addSeparator()
         about = m.addAction(f"playinNow v{__version__}")
         about.setEnabled(False)
-        m.addAction("Sair", QApplication.quit)
+        m.addAction("Sair", self.close)
         m.exec(e.globalPos())
 
     def refresh(self) -> None:
@@ -567,7 +647,24 @@ class NowPlaying(QWidget):
         if self._settings is not None:
             self._settings.always_on_top = on
 
+    def _set_minimize_to_tray(self, on: bool) -> None:
+        if self._settings is not None:
+            self._settings.minimize_to_tray = on
+
     def closeEvent(self, e) -> None:
+        app = QApplication.instance()
+        if app is not None and getattr(app, "_playinnow_quitting", False):
+            self.poller.requestInterruption()
+            self.poller.wait(2000)
+            super().closeEvent(e)
+            return
+        if self._settings is not None and self._settings.minimize_to_tray:
+            ensure_system_tray(self)
+            self.hide()
+            e.ignore()
+            return
+        if app is not None:
+            app.setQuitOnLastWindowClosed(True)
         self.poller.requestInterruption()
         self.poller.wait(2000)
         super().closeEvent(e)

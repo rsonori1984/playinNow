@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -19,7 +20,13 @@ from PySide6.QtWidgets import (
 
 from providers import Track, display_name, player_labels
 from version import __version__
-from window import Poller, idle_text, warn_source_unavailable
+from window import (
+    Poller,
+    ensure_system_tray,
+    idle_text,
+    register_window,
+    warn_source_unavailable,
+)
 
 MODE_OPTIONS = (
     ("window", "Janela principal", "Só a janela flutuante com a música que está tocando."),
@@ -121,11 +128,18 @@ class ControlWindow(QWidget):
         layout.addWidget(self.status)
         self._show_idle()
 
+        self.minimize_to_tray = QCheckBox("Minimizar para a bandeja ao fechar")
+        self.minimize_to_tray.setChecked(
+            bool(self._settings and self._settings.minimize_to_tray)
+        )
+        self.minimize_to_tray.toggled.connect(self._set_minimize_to_tray)
+        layout.addWidget(self.minimize_to_tray)
+
         buttons = QHBoxLayout()
         refresh_button = QPushButton("Atualizar capa e cores")
         refresh_button.clicked.connect(self.refresh)
         quit_button = QPushButton("Sair")
-        quit_button.clicked.connect(QApplication.quit)
+        quit_button.clicked.connect(self.close)
         buttons.addWidget(refresh_button)
         buttons.addStretch()
         buttons.addWidget(quit_button)
@@ -137,6 +151,7 @@ class ControlWindow(QWidget):
         self.poller.players_changed.connect(self.on_players_changed)
         self.poller.source_state.connect(self.on_source_state)
         self.poller.start()
+        register_window(self)
 
     # ---- dados ----
     def on_track(self, t: Track | None) -> None:
@@ -195,7 +210,24 @@ class ControlWindow(QWidget):
         if self._settings is not None:
             self._settings.player = player
 
+    def _set_minimize_to_tray(self, enabled: bool) -> None:
+        if self._settings is not None:
+            self._settings.minimize_to_tray = enabled
+
     def closeEvent(self, e) -> None:
+        app = QApplication.instance()
+        if app is not None and getattr(app, "_playinnow_quitting", False):
+            self.poller.requestInterruption()
+            self.poller.wait(2000)
+            super().closeEvent(e)
+            return
+        if self._settings is not None and self._settings.minimize_to_tray:
+            ensure_system_tray(self)
+            self.hide()
+            e.ignore()
+            return
+        if app is not None:
+            app.setQuitOnLastWindowClosed(True)
         self.poller.requestInterruption()
         self.poller.wait(2000)
         super().closeEvent(e)

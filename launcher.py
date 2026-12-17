@@ -24,6 +24,7 @@ def resource_path(relative_path):
 
 def run_gui(args, settings: Settings) -> None:
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(True)
     # app.setWindowIcon(QIcon(resource_path("assets/imgs/icon.png")))
     icon = QIcon(resource_path("assets/imgs/icon.png"))
     app.setWindowIcon(icon)

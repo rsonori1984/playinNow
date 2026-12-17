@@ -69,6 +69,15 @@ class Settings:
         self._set("always_on_top", bool(value))
 
     @property
+    def minimize_to_tray(self) -> bool:
+        """Minimiza para a área de bandeja ao fechar a janela."""
+        return self._data.get("minimize_to_tray") is True
+
+    @minimize_to_tray.setter
+    def minimize_to_tray(self, value: bool) -> None:
+        self._set("minimize_to_tray", bool(value))
+
+    @property
     def player(self) -> Optional[str]:
         """Última fonte escolhida; None = Automático."""
         value = self._data.get("player")

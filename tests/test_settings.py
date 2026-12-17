@@ -53,6 +53,20 @@ class SettingsTests(unittest.TestCase):
         self.path.write_text(json.dumps({"always_on_top": "yes"}), encoding="utf-8")
         self.assertFalse(Settings(self.path).always_on_top)
 
+    def test_minimize_to_tray_defaults_and_persists(self) -> None:
+        s = Settings(self.path)
+        self.assertFalse(s.minimize_to_tray)
+        s.minimize_to_tray = True
+        self.assertTrue(Settings(self.path).minimize_to_tray)
+        s.minimize_to_tray = False
+        self.assertFalse(Settings(self.path).minimize_to_tray)
+
+    def test_minimize_to_tray_ignores_invalid_values(self) -> None:
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"minimize_to_tray": "yes"}), encoding="utf-8")
+        s = Settings(self.path)
+        self.assertFalse(s.minimize_to_tray)
+
     def test_corrupted_file_does_not_crash(self) -> None:
         self.path.parent.mkdir(parents=True)
         self.path.write_text("{ not json", encoding="utf-8")

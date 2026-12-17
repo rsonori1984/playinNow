@@ -9,6 +9,11 @@ a seção "Não lançado" na nova versão.
 
 ## [Não lançado]
 
+## [1.2.0] - 2026-12-17
+
+## Adicionado
+- Adicionado opção de minimizar à bandeja
+
 ## [1.1.0] - 2026-12-17
 
 ### Adicionado

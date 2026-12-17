@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton
 
 import panels
 import window
@@ -81,6 +82,57 @@ class UiTests(unittest.TestCase):
                 return True
             time.sleep(0.01)
         return False
+
+    def test_tray_close_hides_window_without_quitting(self) -> None:
+        w = self.make(window.NowPlaying, FakeProvider([], None), None, None, False, self.settings)
+        self.settings.minimize_to_tray = True
+        w.show()
+        with patch.object(window, "ensure_system_tray"):
+            self.assertFalse(w.close())
+        self.assertFalse(w.isVisible())
+        self.settings.minimize_to_tray = False
+
+    def test_app_keeps_running_when_last_window_is_hidden(self) -> None:
+        self.app.setQuitOnLastWindowClosed(False)
+        self.assertFalse(self.app.quitOnLastWindowClosed())
+
+    def test_real_quit_bypasses_remembered_tray_action(self) -> None:
+        w = self.make(window.NowPlaying, FakeProvider([], None), None, None, False, self.settings)
+        w.show()
+        self.app._playinnow_quitting = True
+        event = QCloseEvent()
+        with patch.object(window, "ensure_system_tray") as tray:
+            w.closeEvent(event)
+        tray.assert_not_called()
+        self.app._playinnow_quitting = False
+
+    def test_quit_stops_registered_pollers(self) -> None:
+        class FakePoller:
+            def __init__(self) -> None:
+                self.interrupted = False
+                self.waited = False
+
+            def isRunning(self) -> bool:
+                return True
+
+            def requestInterruption(self) -> None:
+                self.interrupted = True
+
+            def wait(self, timeout: int) -> None:
+                self.waited = timeout
+
+        class FakeWindow:
+            pass
+
+        poller = FakePoller()
+        fake_window = FakeWindow()
+        fake_window.poller = poller
+        self.app._playinnow_windows = [fake_window]
+
+        window.stop_playinnow_workers()
+
+        self.assertTrue(poller.interrupted)
+        self.assertEqual(poller.waited, 3000)
 
     def make(self, cls, provider, *args, **kwargs):
         # a thread de leitura chama make_provider() depois do construtor: o patch dura o teste todo
@@ -212,6 +264,45 @@ class UiTests(unittest.TestCase):
         w._on_activated(1)
         self.assertEqual(self.settings.player, "spotify")
         self.assertEqual(w.url.text(), "http://127.0.0.1:8765/overlay")
+
+    def test_control_window_exit_button_honors_minimize_to_tray(self) -> None:
+        w = self.make(
+            panels.ControlWindow,
+            FakeProvider([], None),
+            None,
+            "http://127.0.0.1:8765/overlay",
+            None,
+            False,
+            self.settings,
+        )
+        self.settings.minimize_to_tray = True
+        w.show()
+        quit_button = next(
+            button for button in w.findChildren(QPushButton) if button.text() == "Sair"
+        )
+        with patch.object(panels, "ensure_system_tray") as tray:
+            quit_button.click()
+        tray.assert_called_once_with(w)
+        self.assertFalse(w.isVisible())
+        self.settings.minimize_to_tray = False
+
+    def test_control_window_minimize_option_persists(self) -> None:
+        w = self.make(
+            panels.ControlWindow,
+            FakeProvider([], None),
+            None,
+            "http://127.0.0.1:8765/overlay",
+            None,
+            False,
+            self.settings,
+        )
+        checkbox = w.findChild(QCheckBox)
+        self.assertIsNotNone(checkbox)
+        self.assertFalse(checkbox.isChecked())
+        checkbox.setChecked(True)
+        self.assertTrue(Settings(self.settings.path).minimize_to_tray)
+        checkbox.setChecked(False)
+        self.assertFalse(Settings(self.settings.path).minimize_to_tray)
 
     def test_control_window_shows_unavailable_source(self) -> None:
         provider = FakeProvider(["spotify"], TRACK)
