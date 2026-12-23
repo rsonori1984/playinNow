@@ -134,6 +134,36 @@ class UiTests(unittest.TestCase):
         self.assertTrue(poller.interrupted)
         self.assertEqual(poller.waited, 3000)
 
+    def test_poller_suppresses_message_filter_cancellation_only(self) -> None:
+        cancelled = OSError("Call was canceled by the message filter")
+        cancelled.winerror = window.WINDOWS_MESSAGE_FILTER_CANCELLED
+
+        class ErrorProvider:
+            errors = iter((cancelled, RuntimeError("other failure")))
+
+            def list_players(self):
+                error = next(self.errors)
+                raise error
+
+        class TestPoller(window.Poller):
+            def __init__(self):
+                super().__init__(album_lookup=False)
+                self._checks = iter((False, False, True))
+
+            def isInterruptionRequested(self):
+                return next(self._checks)
+
+            def msleep(self, _):
+                pass
+
+        poller = TestPoller()
+        errors = []
+        poller.error.connect(errors.append)
+        with patch.object(window, "make_provider", return_value=ErrorProvider()):
+            poller.run()
+
+        self.assertEqual(errors, ["other failure"])
+
     def make(self, cls, provider, *args, **kwargs):
         # a thread de leitura chama make_provider() depois do construtor: o patch dura o teste todo
         patcher = patch.object(window, "make_provider", return_value=provider)

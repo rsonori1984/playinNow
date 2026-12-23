@@ -15,10 +15,24 @@ no Chrome/Firefox/Edge, VLC, Apple Music, etc.
 
 ## Rodar
 
+Use Python 3.12: `winsdk` e PySide6 ainda não têm pacotes para versões mais novas.
+
 ```bash
-python -m venv .venv
-# Linux:   source .venv/bin/activate
-# Windows: .venv\Scripts\activate
+# Linux
+python3.12 -m venv .venv
+source .venv/bin/activate
+```
+
+No Windows:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+Depois, em qualquer sistema:
+
+```bash
 pip install -r requirements.txt
 python main.py
 ```

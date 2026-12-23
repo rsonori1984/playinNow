@@ -33,6 +33,7 @@ from version import __version__
 
 COVER = 168
 RADIUS = 22
+WINDOWS_MESSAGE_FILTER_CANCELLED = -2147418110
 
 def register_window(window: QWidget) -> None:
     app = QApplication.instance()
@@ -224,7 +225,8 @@ class Poller(QThread):
                     track = self._lookup.enrich(track)  # álbum, se o player não informa
                 self.changed.emit(track)
             except Exception as e:  # noqa: BLE001
-                self.error.emit(str(e))
+                if getattr(e, "winerror", None) != WINDOWS_MESSAGE_FILTER_CANCELLED:
+                    self.error.emit(str(e))
             self.msleep(1000)
 
 

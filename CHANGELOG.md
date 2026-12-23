@@ -9,6 +9,10 @@ a seção "Não lançado" na nova versão.
 
 ## [Não lançado]
 
+## [1.2.1] - 2026-12-23
+
+- correção de performance ao app do deezer falhar em comunicação com api do windows
+
 ## [1.2.0] - 2026-12-17
 
 ## Adicionado
