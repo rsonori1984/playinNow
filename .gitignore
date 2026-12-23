@@ -1,5 +1,6 @@
 AppDir/
 *.AppImage
+release/
 
 # Python bytecode and caches
 __pycache__/
